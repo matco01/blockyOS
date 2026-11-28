@@ -7,6 +7,15 @@ with each release. Results are only comparable within one protocol version.
 ## [Unreleased]
 
 ### Added
+- **Chip Studio** (All tools; replaces the Hardware lab page, which becomes its Chip level). *Circuit level*: a crossbar
+  array simulated as a real circuit with ngspice: weights as device pairs, inputs as row voltages, wire resistance on
+  every segment, PCM device physics (programming noise, drift, read noise, stuck devices, levels), drift fix, DAC and
+  ADC; error vs the exact math split into devices and wires, array power, a drift curve over 10 years on the same chips,
+  mean ± SD over simulated chips, per-chip CSV, the SPICE netlist and one-setting sweeps. API `/api/circuit`. *Logic
+  level*: array multipliers and ripple-carry adders from gates, live in the browser, with gate and transistor counts,
+  logic depth, switching activity, an exhaustive correctness check, Verilog and truth-table export. Guided mode has seven
+  lessons from Ohm's law to a model on a chip. The installer, the Docker image and CI install ngspice.
+  docs/CHIP_STUDIO.md.
 - **Projects, the new front door.** Name a project (a goal is optional), then work inside it: Overview (how to begin:
   an existing model, training from scratch or your own code; then where each model stands and what to do next), Build
   (make it smaller, fine-tune, train, your own code, new quantization methods), Versions (the experiment tree for this

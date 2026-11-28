@@ -20,7 +20,7 @@ ARG CUDA_ARCHS="61;75;86;89"
 ARG LLAMA_REF=master
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      build-essential cmake git curl ca-certificates python3 python3-venv python3-numpy libcurl4-openssl-dev bubblewrap \
+      build-essential cmake git curl ca-certificates python3 python3-venv python3-numpy libcurl4-openssl-dev bubblewrap ngspice \
     && rm -rf /var/lib/apt/lists/* \
     && useradd -m -s /bin/bash blocky
 

@@ -21,7 +21,7 @@ chown -R blocky:blocky "$PREFIX/models" "$PREFIX/data" "$PREFIX/engines" "$PREFI
 echo "==> System packages"
 # bubblewrap = sandbox for running model-written code in the coding tests (no network, read-only).
 # python3-numpy: used by HumanEval+/MBPP+ test scripts inside the sandbox.
-DEBIAN_FRONTEND=noninteractive apt-get install -y -qq build-essential cmake git curl python3-venv libcurl4-openssl-dev bubblewrap python3-numpy >/dev/null
+DEBIAN_FRONTEND=noninteractive apt-get install -y -qq build-essential cmake git curl python3-venv libcurl4-openssl-dev bubblewrap python3-numpy ngspice >/dev/null
 
 echo "==> llama.cpp"
 if [[ ! -x "$PREFIX/llama.cpp/bin/llama-server" ]]; then

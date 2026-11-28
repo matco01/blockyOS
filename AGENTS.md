@@ -27,6 +27,7 @@ editing code. This file is for changing Blocky itself.
 | `backend/app/mcp_server.py` | MCP tools for AI assistants (thin wrappers over the modules below) |
 | `backend/app/engines.py`, `weights.py`, `scans.py`, `torchlab.py`, `kernels.py`, `quantlab.py` | Engine builds, weight workshop, layer scans, PyTorch jobs, nsys kernel profiles, quantization helpers |
 | `backend/torch_tools/` | Scripts that run inside the ML venv (activations, LoRA/QLoRA, the quantization playground `quantsim.py`, the hardware lab simulator `hwsim.py`) |
+| `backend/app/circuitlab.py`, `frontend/src/ChipStudio.tsx`, `CircuitLevel.tsx`, `LogicLevel.tsx`, `logicsim.ts` | Chip Studio: crossbar circuits in ngspice with device physics; gate-level adders and multipliers; lessons. Spec: docs/CHIP_STUDIO.md |
 | `backend/app/hwlab.py`, `torch_tools/hwsim.py` | Hardware lab: a model on a simulated chip (analog in-memory computing with device physics, or digital number formats); presets, checks, sweeps, CSV. Spec: docs/HARDWARE_LAB.md |
 | `backend/tests/` | pytest suite (no GPU or models needed) |
 | `frontend/src/` | React + TypeScript UI (Vite). `ProjectsPage.tsx` (front door), `ExperimentsPage.tsx`, `ResearchCanvas.tsx`, `expmetrics.ts`, `GuidePage.tsx` |

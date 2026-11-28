@@ -11,7 +11,7 @@ import TestsPage from "./TestsPage";
 import ExperimentsPage from "./ExperimentsPage";
 import NotebooksPage from "./NotebooksPage";
 import InternalsPage from "./InternalsPage";
-import HardwareLab from "./HardwareLab";
+import ChipStudio from "./ChipStudio";
 import ResearchPage from "./ResearchPage";
 import ProjectsPage from "./ProjectsPage";
 import GuidePage from "./GuidePage";
@@ -33,7 +33,7 @@ const PAGES = [
   { id: "code", label: "Your code", icon: Code },
   { id: "home", label: "Overview", icon: LayoutDashboard },
   { id: "internals", label: "Internals", icon: Microscope },
-  { id: "hardware", label: "Hardware lab", icon: Cpu },
+  { id: "hardware", label: "Chip Studio", icon: Cpu },
   { id: "notebooks", label: "Notebooks", icon: BookOpen },
   { id: "models", label: "Models", icon: Boxes },
   { id: "arena", label: "Arena", icon: Swords },
@@ -332,7 +332,7 @@ export default function App() {
           {page === "notebooks" && <NotebooksPage />}
           {page === "agent" && <AgentPage />}
           {page === "internals" && <InternalsPage />}
-          {page === "hardware" && <HardwareLab />}
+          {page === "hardware" && <ChipStudio />}
           {page === "projects" && <ProjectsPage projectId={projectId} status={status} open={openProject} />}
           {page === "code" && <ResearchPage />}
           {page === "guide" && <GuidePage />}

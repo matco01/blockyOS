@@ -183,6 +183,51 @@ export type TorchStatus = { installed: boolean; converter: boolean; torch?: stri
   checkpoints: { id: string; repo: string; architecture: string; layers: number | null; size_bytes: number }[] };
 export type TorchJob = { id: number; created_at: number; kind: string; status: string; step: string | null; error: string | null;
   params: Record<string, string>; results: Record<string, unknown>; log_tail?: string[] };
+/** Chip Studio, circuit level (backend/app/circuitlab.py). Currents in µA, power in µW. */
+export type CNoise = { model: "pcm" } | { model: "constant"; sigma?: number; nu?: number; nu_sd?: number } | null;
+export type CircuitSpec = {
+  rows: number; cols: number; cells: "pair" | "single"; g_max_us: number; v_read: number; levels: number;
+  prog_noise: CNoise; drift: CNoise; read_noise: CNoise; stuck: { zero: number; max: number };
+  t_seconds: number; drift_compensation: boolean; r_wire_ohm: number; dac_bits: number; adc_bits: number;
+  adc_range: "fullscale" | number; trials: number; seed: number; curve: boolean; weights: number[][]; inputs: number[];
+};
+export type CStat = { mean: number; sd: number | null; n: number };
+export type CircuitTrial = { trial: number; alpha: number; devices: number[]; circuit: number[] | null; output: number[];
+  error: number | null; device_error: number | null; wire_error: number | null; power_uw: number | null };
+export type CircuitResult = {
+  spec: CircuitSpec; exact: number[]; volts: number[]; full_scale_ua: number;
+  columns: { col: number; exact: number; output: CStat; devices: CStat; circuit: CStat | null }[];
+  trials: CircuitTrial[];
+  summary: { error: CStat | null; device_error: CStat | null; wire_error: CStat | null; power_uw: CStat | null };
+  curve: { times: number[]; exact: number[]; points: { t: number; error: CStat; error_comp: CStat; col0: CStat; col0_comp: CStat }[] } | null;
+  conductances: [number, number][][]; netlist: string; elements: number;
+  engine: { name: string; version: string | null; runs: number } | null; deterministic: boolean;
+  notes: string[]; not_modeled: string[]; seconds: number;
+};
+export type CircuitSweep = { key: string; label: string; spec: CircuitSpec;
+  points: { value: number; summary: CircuitResult["summary"]; columns: CircuitResult["columns"] }[] };
+export type CircuitStatus = { ngspice: string | null; sweep_keys: { key: string; label: string }[]; curve_times: number[];
+  max_elements: number; not_modeled: string[] };
+
+/** POSTs and saves the CSV the server returns. */
+export async function downloadPost(url: string, body: unknown, name: string) {
+  const r = await fetch(url, send("POST", body));
+  if (!r.ok) {
+    let detail = `${r.status} ${r.statusText}`;
+    try { detail = (await r.json()).detail ?? detail; } catch { /* not JSON */ }
+    throw new Error(detail);
+  }
+  saveText(await r.text(), name, "text/csv");
+}
+
+export function saveText(text: string, name: string, type = "text/plain") {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([text], { type }));
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
 export type HwChip = { kind: "analog" | "digital"; [setting: string]: unknown };
 export type HwPreset = { id: string; group: "check" | "digital" | "analog"; label: string; about: string; chip: HwChip; sources?: string[]; illustrative?: boolean };
 export type HwCatalog = { presets: HwPreset[]; analog_default: HwChip; digital_default: HwChip; weight_formats: string[]; input_formats: string[];
@@ -490,6 +535,9 @@ export const api = {
   hwRuns: () => json<TorchJob[]>("/api/hwlab/runs"),
   hwRun: (body: Record<string, unknown>) => json<{ id: number }>("/api/hwlab/runs", send("POST", body)),
   hwSweep: (body: Record<string, unknown>) => json<{ sweep: string; ids: number[] }>("/api/hwlab/sweeps", send("POST", body)),
+  circuitStatus: () => json<CircuitStatus>("/api/circuit/status"),
+  circuitSim: (spec: CircuitSpec, signal?: AbortSignal) => json<CircuitResult>("/api/circuit/crossbar", { ...send("POST", spec), signal }),
+  circuitSweep: (key: string, values: number[], spec: CircuitSpec) => json<CircuitSweep>("/api/circuit/sweep", send("POST", { key, values, spec })),
   notebooks: () => json<{ installed: boolean; running: boolean; url: string | null; folder: string }>("/api/notebooks"),
   scans: (model?: string) => json<LayerScan[]>(`/api/scans${model ? `?model=${encodeURIComponent(model)}` : ""}`),
   scanStart: (model: string, mode: string, qtype: string) => json<{ id: number }>("/api/scans", send("POST", { model, mode, qtype })),

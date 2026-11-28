@@ -44,7 +44,7 @@ const params = (j: TorchJob) => j.params as unknown as HwParams;
 const result = (j: TorchJob) => (j.status === "done" ? (j.results as unknown as HwResult) : null);
 const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v));
 
-export default function HardwareLab() {
+export default function HardwareLab({ embedded = false }: { embedded?: boolean }) {
   const mode = useMode();
   const [cat, setCat] = useState<HwCatalog | null>(null);
   const [status, setStatus] = useState<TorchStatus | null>(null);
@@ -89,8 +89,8 @@ export default function HardwareLab() {
   const checkpoints = status?.checkpoints ?? [];
   const groups: [string, string][] = [["check", "Checks"], ["digital", "Digital chips"], ["analog", "Analog in-memory chips"]];
   return (
-    <div className="page hw"><div className="page-inner hw-inner">
-      <h1 className="page-title"><Cpu /> Hardware lab</h1>
+    <Wrap embedded={embedded}>
+      {!embedded && <h1 className="page-title"><Cpu /> Hardware lab</h1>}
       <p className="page-sub">Run a model on a simulated chip and measure what the chip's arithmetic does to it: analog in-memory computing with
         measured device physics, or digital number formats. Each run compares the model on the chip with the exact model, token by token, on
         several simulated chips.</p>
@@ -190,8 +190,12 @@ export default function HardwareLab() {
           {shown && <RunDetail j={shown} runs={runs} cat={cat} />}
         </section>
       )}
-    </div></div>
+    </Wrap>
   );
+}
+
+function Wrap({ embedded, children }: { embedded: boolean; children: React.ReactNode }) {
+  return embedded ? <div className="hw">{children}</div> : <div className="page hw"><div className="page-inner hw-inner">{children}</div></div>;
 }
 
 function AnalogSettings({ chip, set, cat }: { chip: HwChip; set: (k: string, v: unknown) => void; cat: HwCatalog }) {
@@ -258,7 +262,7 @@ function AnalogSettings({ chip, set, cat }: { chip: HwChip; set: (k: string, v: 
   );
 }
 
-function NoisePick({ value, onChange, params: ps }: { value: Noise; onChange: (v: Noise) => void; params: { key: "sigma" | "nu" | "nu_sd"; label: string; scale: number; def: number }[] }) {
+export function NoisePick({ value, onChange, params: ps }: { value: Noise; onChange: (v: Noise) => void; params: { key: "sigma" | "nu" | "nu_sd"; label: string; scale: number; def: number }[] }) {
   return (
     <div className="ft-row">
       <select className="field select" value={value?.model ?? "off"}

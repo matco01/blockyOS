@@ -4,7 +4,7 @@ The hardware lab runs a real model on a simulated chip and measures what the chi
 (this document) covers the chip's **arithmetic**: analog in-memory computing with device physics, and digital number
 formats. Speed, energy and circuits are the later levels ([roadmap](#roadmap-the-rest-of-the-lab)).
 
-In the app: All tools → **Hardware lab**. API: `/api/hwlab/*`. Simulator: `backend/torch_tools/hwsim.py` (runs in the ML
+In the app: All tools → **Chip Studio** → Chip (the circuit and logic levels are in [CHIP_STUDIO.md](CHIP_STUDIO.md)). API: `/api/hwlab/*`. Simulator: `backend/torch_tools/hwsim.py` (runs in the ML
 environment as a PyTorch job: the chat model pauses, GPU safety applies). Chip presets and checks: `backend/app/hwlab.py`.
 
 ## What is simulated
@@ -115,7 +115,7 @@ NVIDIA GPUs.
 2. **Architecture**: memory capacity and bandwidth, compute, on-chip SRAM and energy per byte and per operation, turned
    into tokens per second, energy per token and chip area for any model on the device. Calibrated first against what
    Blocky measures on real GPUs, and open to detailed tools (Timeloop and Accelergy, CiMLoop for compute-in-memory).
-3. **Circuits**: SPICE (ngspice) for memory cells and converters, Verilog with Yosys and OpenROAD on open process kits for
+3. **Circuits** (started: Chip Studio's circuit and logic levels, [CHIP_STUDIO.md](CHIP_STUDIO.md)): SPICE (ngspice) for memory cells and converters, Verilog with Yosys and OpenROAD on open process kits for
    digital blocks; their measured numbers (energy per operation, noise, area) become the settings of levels 1 and 2.
 4. **Silicon**: small test chips on shared shuttle runs, measured against the simulation.
 
