@@ -11,6 +11,7 @@ router = APIRouter()
 class ProjectIn(BaseModel):
     name: str = Field(max_length=200)
     goal: str = Field("", max_length=2000)
+    kind: str = Field("model", description="model (a model or AI system) or hardware (chip designs, Chip Studio runs, papers)")
 
 
 class ProjectPatch(BaseModel):
@@ -32,7 +33,12 @@ def projects_list():
 
 @router.post("/api/projects")
 def projects_create(body: ProjectIn):
+    from .. import hwprojects
     try:
+        if body.kind == "hardware":
+            return {"id": hwprojects.create(body.name, body.goal)}
+        if body.kind != "model":
+            raise ValueError("kind must be model or hardware")
         return {"id": projects.create(body.name, body.goal)}
     except ValueError as e:
         _bad(e)

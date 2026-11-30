@@ -7,6 +7,25 @@ with each release. Results are only comparable within one protocol version.
 ## [Unreleased]
 
 ### Added
+- **Hardware canvas.** A hardware project's main workspace is an infinite canvas: the chip drawn as wired blocks (model,
+  memories, compute, crossbar arrays, DAC, ADC, notes) is the design. It runs on every change and shows per block how
+  busy it is, its energy, how full it is and the bottleneck; problems point at their block. Save the drawing as a
+  version, reopen any version. Double-click a block to go one level down (memory → transistors, array → circuit,
+  compute → gates). API `/api/hwprojects/{id}/canvas`.
+- **Silicon level (SkyWater sky130).** Transistor circuits in ngspice with the foundry's open models: an inverter and a
+  6T SRAM bitline column (read and write time, energy per bit, leakage, read disturb), process corners, temperature,
+  supply, Monte Carlo mismatch, sweeps and netlists. A column's energy can be applied to a memory block on the canvas.
+  The installer adds the sky130 transistor models (about 200 MB). API `/api/silicon`.
+- **Hardware projects.** New project → *Hardware*: chip designs as versions (each derived from a parent, saved in full so
+  every run repeats exactly), Simulate, Compare (every design against its parent: speed and energy ratios) and Papers
+  (seeded with the key papers, each with the question it answers; notes per paper). API `/api/hwprojects`.
+- **Chip Studio, Architecture level.** For a model on a chip, exact counts per generated token: bytes moved (weights, KV
+  cache, recurrent state, activations), MACs, DAC/ADC conversions for compute-in-memory, energy, a roofline time, the
+  bottleneck, whether it fits, and the share of memory traffic left if the weights never move. Models: transformer,
+  Mamba-1, Mamba-2 and a hybrid at the same size, or any GGUF on the device (exact matrices and stored bytes). Chips:
+  GPU-like, laptop, SRAM-resident, analog in-memory, this machine; every preset number with its source. Sweeps over
+  context, batch and bit widths; CSV. Checked against PyTorch's FLOP counter. API `/api/arch`. Plan for the levels
+  below (transistors on sky130, Verilog to layout, optics, models built into silicon): docs/HARDWARE_PROJECTS.md.
 - **Chip Studio** (All tools; replaces the Hardware lab page, which becomes its Chip level). *Circuit level*: a crossbar
   array simulated as a real circuit with ngspice: weights as device pairs, inputs as row voltages, wire resistance on
   every segment, PCM device physics (programming noise, drift, read noise, stuck devices, levels), drift fix, DAC and

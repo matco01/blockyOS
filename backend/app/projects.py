@@ -72,6 +72,10 @@ def _summary(c, row) -> dict:
     p["experiments"] = _experiments(c, "e.project_id = ?", (p["id"],))
     p["code"] = _code(c, "project_id = ?", (p["id"],))
     p["last_activity"] = max([p["updated_at"]] + [e["last_run"] or e["created_at"] for e in p["experiments"]])
+    p.setdefault("kind", "model")
+    if p["kind"] == "hardware":
+        p["hardware"] = {"designs": c.execute("SELECT COUNT(*) FROM hw_designs WHERE project_id = ?", (p["id"],)).fetchone()[0],
+                         "runs": c.execute("SELECT COUNT(*) FROM hw_runs WHERE project_id = ?", (p["id"],)).fetchone()[0]}
     return p
 
 

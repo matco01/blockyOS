@@ -28,6 +28,9 @@ editing code. This file is for changing Blocky itself.
 | `backend/app/engines.py`, `weights.py`, `scans.py`, `torchlab.py`, `kernels.py`, `quantlab.py` | Engine builds, weight workshop, layer scans, PyTorch jobs, nsys kernel profiles, quantization helpers |
 | `backend/torch_tools/` | Scripts that run inside the ML venv (activations, LoRA/QLoRA, the quantization playground `quantsim.py`, the hardware lab simulator `hwsim.py`) |
 | `backend/app/circuitlab.py`, `frontend/src/ChipStudio.tsx`, `CircuitLevel.tsx`, `LogicLevel.tsx`, `logicsim.ts` | Chip Studio: crossbar circuits in ngspice with device physics; gate-level adders and multipliers; lessons. Spec: docs/CHIP_STUDIO.md |
+| `backend/app/archlab.py`, `hwprojects.py`, `frontend/src/ArchLevel.tsx`, `HardwareProject.tsx` | Chip Studio's architecture level (bytes, energy and time per token for a model on a chip) and hardware projects (designs as versions, runs, compare, papers). Spec and roadmap: docs/HARDWARE_PROJECTS.md |
+| `backend/app/hwcanvas.py`, `frontend/src/HardwareCanvas.tsx` | The hardware canvas: wired blocks → the design (`to_design` reports problems per block), autosaved working canvas, versions |
+| `backend/app/silicon.py`, `frontend/src/SiliconLevel.tsx` | Silicon level: sky130 transistor circuits in ngspice (inverter, 6T SRAM column), corners, Monte Carlo; the process kit lives in `<prefix>/pdks` (`BLOCKY_PDK_ROOT`) |
 | `backend/app/hwlab.py`, `torch_tools/hwsim.py` | Hardware lab: a model on a simulated chip (analog in-memory computing with device physics, or digital number formats); presets, checks, sweeps, CSV. Spec: docs/HARDWARE_LAB.md |
 | `backend/tests/` | pytest suite (no GPU or models needed) |
 | `frontend/src/` | React + TypeScript UI (Vite). `ProjectsPage.tsx` (front door), `ExperimentsPage.tsx`, `ResearchCanvas.tsx`, `expmetrics.ts`, `GuidePage.tsx` |

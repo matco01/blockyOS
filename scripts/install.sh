@@ -13,10 +13,10 @@ LLAMA_SRC=/home/blocky/llama.cpp
 echo "==> User and folders"
 id blocky >/dev/null 2>&1 || useradd -m -s /bin/bash blocky
 # Everything the service (user blocky) writes: besides models and data, engine builds and Hugging Face checkpoints.
-mkdir -p "$PREFIX/models" "$PREFIX/data" "$PREFIX/engines" "$PREFIX/hf" /etc/blocky
+mkdir -p "$PREFIX/models" "$PREFIX/data" "$PREFIX/engines" "$PREFIX/hf" "$PREFIX/pdks" /etc/blocky
 # On the device the code is copied here; in WSL dev it's a link to the Windows folder.
 [[ -e "$PREFIX/app" ]] || ln -s "$REPO_DIR" "$PREFIX/app"
-chown -R blocky:blocky "$PREFIX/models" "$PREFIX/data" "$PREFIX/engines" "$PREFIX/hf"
+chown -R blocky:blocky "$PREFIX/models" "$PREFIX/data" "$PREFIX/engines" "$PREFIX/hf" "$PREFIX/pdks"
 
 echo "==> System packages"
 # bubblewrap = sandbox for running model-written code in the coding tests (no network, read-only).
@@ -57,6 +57,13 @@ python3 -c 'import sys; sys.exit(sys.version_info < (3, 12))' || {
 }
 [[ -d "$PREFIX/venv" ]] || python3 -m venv "$PREFIX/venv"
 "$PREFIX/venv/bin/pip" install -q -r "$REPO_DIR/backend/requirements.txt"
+
+echo "==> SkyWater sky130 transistor models (Chip Studio's silicon level; about 200 MB, skipped if offline)"
+# Only the primitive device library (sky130_fd_pr): the transistor models ngspice needs. Pinned version, open (Apache 2.0).
+SKY130_VERSION=c6d73a35f524070e85faff4a6a9eef49553ebc2b
+if [[ ! -f "$PREFIX/pdks/sky130A/libs.tech/ngspice/all.spice" ]]; then
+  "$PREFIX/venv/bin/pip" install -q volare     && "$PREFIX/venv/bin/volare" enable --pdk sky130 --pdk-root "$PREFIX/pdks" "$SKY130_VERSION" -l sky130_fd_pr >/dev/null     && chown -R blocky:blocky "$PREFIX/pdks"     || echo "    (sky130 not installed: the silicon level will say how to add it later)"
+fi
 
 echo "==> Permissions"
 # The web app may start/stop/restart the model server (for model switching and

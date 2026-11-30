@@ -1,10 +1,11 @@
 /* Projects: the front door. A project is what you are making; everything you do happens inside one. */
 import { useCallback, useEffect, useState } from "react";
-import { ArrowLeft, Boxes, Brain, Code, Database, Download, FileText, FolderKanban, GitBranch, Hammer, Layers, Pencil, Play, Plus, Rocket, Sparkles, Trash2, Wand2 } from "lucide-react";
+import { ArrowLeft, Boxes, Brain, Code, Cpu, Database, Download, FileText, FolderKanban, GitBranch, Hammer, Layers, Pencil, Play, Plus, Rocket, Sparkles, Trash2, Wand2 } from "lucide-react";
 import { api, Dataset, ExpRun, ModelFile, Project, ProjectCode, ProjectExperiment, ProjectResults, Status } from "./api";
 import { DropZone, FilePick, fmtBytes, LinkDownload, ProgressBar } from "./Upload";
 import { PublishPanel } from "./Ship";
 import ExperimentsPage from "./ExperimentsPage";
+import HardwareProject from "./HardwareProject";
 import InternalsPage from "./InternalsPage";
 import ResearchPage from "./ResearchPage";
 import WeightsWorkshop from "./WeightsWorkshop";
@@ -57,6 +58,7 @@ function ProjectList({ open }: { open: (id: number) => void }) {
   const [data, setData] = useState<{ projects: Project[]; unassigned: { experiments: ProjectExperiment[]; code: ProjectCode[] } } | null>(null);
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState(""), [goal, setGoal] = useState("");
+  const [kind, setKind] = useState<"model" | "hardware">("model");
   const [err, setErr] = useState(""), [busy, setBusy] = useState(false);
   const load = useCallback(() => api.projects().then(setData).catch((e) => setErr((e as Error).message)), []);
   useEffect(() => { load(); }, [load]);
@@ -64,7 +66,7 @@ function ProjectList({ open }: { open: (id: number) => void }) {
   const create = async () => {
     if (!name.trim() || busy) return;
     setBusy(true); setErr("");
-    try { const { id } = await api.projectCreate(name, goal); open(id); }
+    try { const { id } = await api.projectCreate(name, goal, kind); open(id); }
     catch (e) { setErr((e as Error).message); setBusy(false); }
   };
   const loose = data ? data.unassigned.experiments.length + data.unassigned.code.length : 0;
@@ -83,14 +85,20 @@ function ProjectList({ open }: { open: (id: number) => void }) {
       {(creating || (data && data.projects.length === 0)) && (
         <form className="group pad pj-new" onSubmit={(e) => { e.preventDefault(); create(); }}>
           <h2>{data && data.projects.length === 0 ? "Start your first project" : "New project"}</h2>
-          <label>Name<input className="field" autoFocus value={name} maxLength={80} placeholder="e.g. Support assistant" onChange={(e) => setName(e.target.value)} /></label>
+          <div className="pj-kinds" role="radiogroup" aria-label="What are you making?">
+            <button type="button" role="radio" aria-checked={kind === "model"} className={`pj-kind ${kind === "model" ? "on" : ""}`} onClick={() => setKind("model")}>
+              <Brain /><span><b>A model or AI system</b><small>Fine-tune, train, shrink, measure and ship a model</small></span></button>
+            <button type="button" role="radio" aria-checked={kind === "hardware"} className={`pj-kind ${kind === "hardware" ? "on" : ""}`} onClick={() => setKind("hardware")}>
+              <Cpu /><span><b>Hardware</b><small>Design chips and memory systems, simulate them from physics to a running model</small></span></button>
+          </div>
+          <label>Name<input className="field" autoFocus value={name} maxLength={80} placeholder={kind === "hardware" ? "e.g. Weights in place" : "e.g. Support assistant"} onChange={(e) => setName(e.target.value)} /></label>
           <label><span>Goal <span className="muted">(optional)</span></span>
             <input className="field" value={goal} maxLength={500} placeholder="e.g. Answers customer questions in Czech and runs on a 4 GB GPU" onChange={(e) => setGoal(e.target.value)} /></label>
           <div className="flow-toolbar">
             <button className="btn" type="submit" disabled={!name.trim() || busy}><FolderKanban /> Create project</button>
             {data && data.projects.length > 0 && <button className="btn ghost" type="button" onClick={() => setCreating(false)}>Cancel</button>}
           </div>
-          <p className="row-sub">You choose what to start from inside the project: an existing model, training from scratch, or your own code.</p>
+          <p className="row-sub">{kind === "hardware" ? "It starts with a baseline chip design and the key papers; you build from there." : "You choose what to start from inside the project: an existing model, training from scratch, or your own code."}</p>
         </form>
       )}
 
@@ -102,6 +110,15 @@ function ProjectList({ open }: { open: (id: number) => void }) {
             const active = p.experiments.reduce((n, e) => n + e.active, 0);
             const best = p.experiments.find((e) => e.latest?.results || e.baseline?.results);
             return (
+              p.kind === "hardware" ? (
+                <button key={p.id} className="pj-card" onClick={() => open(p.id)}>
+                  <span className="pj-card-icon"><Cpu /></span>
+                  <b className="pj-card-name">{p.name}</b>
+                  {p.goal ? <span className="pj-card-goal">{p.goal}</span> : <span className="pj-card-goal muted">No goal written yet</span>}
+                  <span className="pj-card-meta">Hardware · {p.hardware?.designs ?? 0} design{p.hardware?.designs === 1 ? "" : "s"} · {p.hardware?.runs ?? 0} run{p.hardware?.runs === 1 ? "" : "s"}</span>
+                  <span className="pj-card-foot">Active {ago(p.last_activity)}</span>
+                </button>
+              ) :
               <button key={p.id} className="pj-card" onClick={() => open(p.id)}>
                 <span className="pj-card-icon"><FolderKanban /></span>
                 <b className="pj-card-name">{p.name}</b>
@@ -169,6 +186,7 @@ function ProjectView({ id, status, back }: { id: number; status: Status | null; 
 
   if (err && !p) return <div className="page"><div className="page-inner"><p className="error">{err}</p><button className="btn ghost" onClick={back}><ArrowLeft /> All projects</button></div></div>;
   if (!p) return <div className="page"><div className="page-inner"><p role="status">Loading project…</p></div></div>;
+  if (p.kind === "hardware") return <HardwareProject project={p} back={back} reload={load} />;
 
   const save = async () => { await api.projectUpdate(p.id, { name, goal }); setEditing(false); load(); };
   const remove = async () => {

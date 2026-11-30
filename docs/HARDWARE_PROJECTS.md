@@ -1,0 +1,279 @@
+# Hardware projects and Chip Studio levels (spec, for review)
+
+Status: **stage 1 built** (hardware projects, the architecture level), **the canvas built**, **stage 2 started** (the
+silicon level: an inverter and a 6T SRAM column on sky130). Stages 3–6 are planned; they are specified enough to keep
+the interfaces between levels stable.
+
+## The canvas (built)
+
+A hardware project's main workspace is an infinite canvas (`frontend/src/HardwareCanvas.tsx`, `backend/app/hwcanvas.py`).
+The chip is drawn as wired blocks and **the drawing is the design**: the Model block's outputs (weights, KV cache,
+recurrent state, activations) are wired to the Memory or crossbar Array block where that data lives; a DAC feeds the
+array, an ADC reads it; one Compute block does the digital math. The canvas runs on every change (architecture level)
+and shows on each block how busy it is, its energy per token, how full it is, and the bottleneck; problems are reported
+on the block they concern. *Save version* snapshots the drawing into Designs (with the chip it describes, so runs repeat
+exactly); any version opens back on the canvas. Double-click a block to go one level down: a Memory into its cells as
+transistors (the silicon level, whose read and write energy can be applied back to the block), an Array into the
+crossbar circuit, Compute into gates. Limits now: one Model, one Compute and one Array block per chip.
+
+## Silicon level (stage 2, started)
+
+`backend/app/silicon.py`, `frontend/src/SiliconLevel.tsx`, API `/api/silicon`. ngspice with the SkyWater sky130
+primitive models (`sky130_fd_pr`, pinned version, installed by the installer into `/opt/blocky/pdks`). Only the core
+1.8 V transistors are used, from a trimmed library written per corner (the kit's own model files; loads in ~0.1 s
+instead of ~30 s, identical results). Every transistor has its junction area and perimeter, so diffusion capacitance is
+in the circuit.
+
+- **Inverter**: delays (falling, rising) and energy per cycle; a check against the process.
+- **6T SRAM column**: `rows` cells on a bitline pair with precharge and equalisation. Read: cell 0 holds 0, every other
+  cell holds 1 (their access transistors leak against the read, the worst case); read time = word line at half supply
+  to a bitline difference of the sense margin; read energy = cell supply + word line + recharging the bitlines. Write:
+  a driver pulls one bitline down; write time = word line to the cell flipping. Leakage per cell with everything idle.
+  Read disturb (how far the stored 0 rises), cell and pull-up ratios, a rough area estimate.
+- Corners (tt, ff, ss, fs, sf), temperature, supply; Monte Carlo with the kit's mismatch models (one seed per trial,
+  trials in parallel); sweeps; every netlist returned and runnable with ngspice.
+- **Scope of the numbers applied to a Memory block**: one column per bit. Row decoders, sense amplifiers, wires to and
+  from the array and I/O are not included, so a full SRAM macro costs more per byte; the block records the source.
+
+Next in stage 2: sense amplifier, 1T1R cell with the device models, SAR ADC, static noise margins.
+
+## Differences from this spec in stage 1
+
+Stage 1: Compare runs the
+architecture level only; filing circuit, logic and chip results into a project works through the API
+(`POST /api/hwprojects/{id}/runs`) but not yet from Chip Studio's pages; the time per token treats each matrix as one
+step on the arrays (no overlap between q, k and v).
+
+## Why
+
+Chip Studio today teaches three levels (a DC crossbar, small gate circuits, a model on a simulated chip). It can't yet
+answer the questions a person designing AI hardware actually asks:
+
+- *If the weights already live next to the compute, how much of the memory bottleneck is left?* (The KV cache grows with
+  the conversation; a recurrent state like Mamba's doesn't.)
+- *What does a memory cell or a multiply really cost* in energy, time and area, on a real process, not a textbook
+  constant?
+- *Does a real model still work* on the chip that results from those answers?
+
+The goal: a research playground for AI **down to the bottom level**. Try a method (a new layer, a number format, a memory
+scheme), build the transistor and memory circuits for it, put a small model on the resulting chip, and measure whether it
+improved anything, with the same rigour (baselines, spread over manufactured chips, sources for every constant) that
+Blocky's model experiments already have. Up to ASICs, including chips where the model is built into the silicon itself.
+
+The plan: a **hardware project** type, and Chip Studio levels that go from silicon up to a running model, where each
+level's measured numbers become the settings of the level above.
+
+```
+ Silicon (transistors, open PDK)  ─┐ energy/read, latency, noise, area of cells and converters
+ Logic → layout (Yosys, OpenROAD) ─┤ energy/MAC, area, max clock of digital blocks
+ Architecture (stage 1)           ─┤ bytes moved, energy and time per token, fits / doesn't fit
+ Chip (hardware lab, exists)      ─┘ does the model survive the chip's arithmetic (KL, perplexity)
+```
+
+## Stages
+
+| Stage | What | Engine | Runs on |
+|---|---|---|---|
+| **1** | Hardware projects + **architecture level** (memory traffic, energy, time per token) | Python, analytic, exact counting | any machine, CPU, seconds |
+| 2 | **Silicon level**: transistor circuits on real process models | ngspice + SkyWater sky130 (later GF180, IHP SG13G2) | CPU, seconds–minutes |
+| 3 | **Logic → layout**: Verilog to a placed and routed block | Yosys + OpenROAD (OpenROAD-flow-scripts) | CPU, minutes; several GB install |
+| 4 | **Optics**: trainable diffractive networks (Lin et al., 2018) | PyTorch, angular-spectrum propagation | GPU or CPU |
+| 5 | **Coupling**: stage 2/3 numbers drive the architecture level and the hardware lab automatically | — | — |
+| 6 | **Model in silicon**: a small model's weights built into the chip (constant-weight logic, mask ROM, fixed analog conductances), compared with the programmable chip | Yosys/OpenROAD + stages 1–2 + the hardware lab | CPU |
+
+**Did it improve anything?** Every level compares a design with its parent (the version it was derived from) on the
+same inputs, with the spread over manufactured chips or trials, and says whether the difference is larger than that
+spread, like model experiments compare versions with a baseline.
+
+Each stage ships with its tests, its doc section, MCP tools and CSV export, like the existing levels.
+
+---
+
+## Stage 1a: hardware projects
+
+### What a person sees
+
+**New project** asks *What are you making?* → **A model or AI system** (today's projects) or **Hardware** (new). A
+hardware project has these tabs:
+
+| Tab | Contents |
+|---|---|
+| Overview | Goal, the chip designs, latest key numbers per design, notes |
+| Designs | Chip designs as versions: each is derived from a parent and records what changed (like experiment versions) |
+| Simulate | Runs at any level against a design: architecture (stage 1), circuit and logic (existing), chip (hardware lab), later silicon and layout |
+| Compare | Designs side by side and as a map (which design led to which, with the key number on each edge) |
+| Papers | References with notes and the question each one answers; a design or run can cite them |
+
+Existing Chip Studio runs (circuit, logic, hardware lab) can be put into a hardware project, the same way experiments
+are put into a model project. Chip Studio stays available under All tools for quick, unsaved exploration.
+
+### Data
+
+- `projects.kind TEXT NOT NULL DEFAULT 'model'` (`model` | `hardware`). Old projects stay `model`.
+- `hw_designs (id, project_id, parent_id, name, note, design_json, created_at)`: a design is a full description (see
+  below), never a diff, so it re-runs exactly. `note` says what changed from the parent.
+- `hw_runs (id, project_id, design_id, level, config_json, results_json, status, created_at)`: `level` is
+  `architecture` | `circuit` | `logic` | `chip` | later `silicon`, `layout`, `optics`.
+- `hw_papers (id, project_id, title, authors, year, url, question, notes)`.
+- `projects.MEMBERS` gains `hwlab` runs, so hardware lab runs can belong to a project.
+- Deleting a project unlinks; it never deletes designs or runs (same rule as today). Deleting a design needs the
+  owner's consent like any delete.
+
+API: `/api/hwprojects/...` in `backend/app/routes/hwprojects.py`; module `backend/app/hwprojects.py`. MCP tools for
+every endpoint (designs and runs readable at `read`, creatable at `write`, deletable only at `full`).
+
+---
+
+## Stage 1b: the architecture level
+
+Answers: **for this model on this chip, what moves where for each generated token, what does it cost, and where is the
+bottleneck?** As a function of context length and batch size.
+
+### Inputs
+
+**1. The model's shape** (one of):
+- a model on this machine: read from `config.json` or GGUF metadata (`gguf.py`), including per-layer type for hybrids
+  (e.g. Qwen3.5: linear-attention and full-attention layers);
+- a preset: *Transformer*, *Mamba-1*, *Mamba-2*, *Hybrid (1 attention : 3 linear-attention)*, all with the **same
+  d_model, layer count and parameter budget**, so the comparison isolates the sequence layer;
+- custom: every field below.
+
+| Field | Meaning |
+|---|---|
+| `layers[]` | per layer: `attention` (n_heads, n_kv_heads, head_dim), `mamba1` (d_inner, d_state, d_conv), `mamba2` (heads, head_dim, d_state, d_conv), `linear_attention` (heads, d_k, d_v, d_conv), plus the MLP (d_ff, gated or not) |
+| `d_model`, `vocab`, `tied_embeddings` | |
+| `weight_bits`, `kv_bits`, `state_bits`, `act_bits` | storage precision of each kind of data |
+
+**2. The chip** (the design): a memory hierarchy, compute, and where the weights live.
+
+| Field | Meaning |
+|---|---|
+| `memories[]` | name, capacity (bytes), bandwidth (B/s), read and write energy (pJ/byte), e.g. *HBM*, *LPDDR*, *on-chip SRAM*, *register file* |
+| `compute` | MAC throughput per format (MAC/s) and energy per MAC (pJ) |
+| `weights` | placement: **`streamed`** (from a named memory, every token, shared by the batch), **`resident`** (in a named on-chip memory, still read every token, but at its energy and bandwidth), **`in_memory`** (analog or digital compute-in-memory arrays: weights never move) |
+| `in_memory` | array rows × cols, energy per DAC conversion (per row input) and per ADC conversion (per column output), array read energy per MAC, cycle time per array op, arrays available |
+| `kv`, `state` | which memory holds the KV cache and the recurrent state |
+
+Presets: *GPU-like (streamed from HBM)*, *Laptop (streamed from LPDDR)*, *SRAM-resident accelerator*, *Analog
+in-memory compute (Le Gallo et al. 2023-like)*, and **This machine**: bandwidth from Blocky's own memory bandwidth
+measurement, compute from the GPU's measured throughput. Every preset number carries its source; numbers without a
+published source are labelled **illustrative**.
+
+### What is computed, per generated token (decode) and for the prompt (prefill)
+
+Counts are exact for the given shapes (no sampling). For a context of `T` tokens and a batch of `B` sequences, per layer:
+
+| Traffic | Attention layer | Mamba / linear-attention layer |
+|---|---|---|
+| Weight reads | all matrices of the layer, ÷ `B` if streamed; 0 if in-memory | same |
+| Live state read | KV: `T · 2 · n_kv · head_dim · kv_bits/8` | state: fixed (Mamba-1 `d_inner·d_state`, Mamba-2 `heads·head_dim·d_state`, linear attention `heads·d_k·d_v`, plus the conv window) |
+| Live state write | one token of K and V | the whole state (it is rewritten every token) |
+| Activations | in and out of each matrix, between memory levels only when they don't fit on chip | same |
+| MACs | matrices + `2 · n_heads · head_dim · T` for scores and values | matrices + the state update and readout |
+
+Plus embeddings (one row read) and the output head.
+
+From these:
+- **bytes moved per token**, split into *weights*, *KV / state reads*, *KV / state writes*, *activations*, per memory;
+- **energy per token** = Σ bytes × pJ/byte per memory + MACs × pJ/MAC (+ DAC/ADC conversions for in-memory compute);
+- **time per token** = the slowest of: each memory's bytes ÷ its bandwidth, compute MACs ÷ throughput, array operations
+  × cycle time ÷ arrays (a roofline: resources overlap perfectly; stated as a lower bound);
+- **tokens/s**, **J/token**, the **bottleneck** (which resource sets the time), and
+- **what's left of the memory bottleneck** = non-weight traffic ÷ all traffic: the number the question asks for;
+- **fits**: whether weights, KV cache at `T` and state fit in the memories they're placed in; if not, by how much
+  (e.g. "needs 3.2× the SRAM: about 4 chips").
+
+### Sweeps and charts
+
+- Context length `T` from 1 to the model's maximum (log scale), for several designs or models at once: bytes/token
+  stacked by kind, energy/token, tokens/s, and the crossover context where the KV cache outweighs the weights.
+- Batch size, weight bits, KV bits, SRAM capacity: any numeric field.
+- The **ChatGPT experiment** ships as a ready-made sweep: transformer with weights streamed, the same transformer with
+  weights in memory, and Mamba with weights in memory, all at the same layer sizes, swept over context length.
+
+### Checks (instrument, run in tests and shown in the UI)
+
+1. **Counting is right**: for small shapes, a PyTorch run of the real layer (meta-device tensors with hooks that log
+   every tensor read and written) gives the same bytes and MACs as the formulas.
+2. **Limits behave**: at `T → 0` attention traffic equals weights + activations; streamed minus in-memory equals the
+   weight bytes; Mamba's per-token traffic doesn't depend on `T`; doubling `B` halves streamed weight bytes per token.
+3. **Calibrated against this machine**: the *This machine* preset's predicted decode speed is compared with the tokens/s
+   Blocky measured for the same model and quantization (llama-bench `tg`). The ratio is shown; a ratio far from the
+   memory-bound prediction is reported, not hidden.
+
+### Not modeled (stage 1)
+
+Caches and reuse beyond what the placement states; scheduling, overlap losses and stalls (time is a lower bound);
+interconnect between chips and cores (Le Gallo et al. show it matters: added in stage 5 as a memory level);
+speculative decoding; sparsity and MoE routing (MoE planned: experts read per token instead of all weights).
+
+### Files
+
+`backend/app/archlab.py` (the model, pure Python, no GPU), `backend/app/routes/archlab.py`,
+`backend/tests/test_archlab.py` (+ the PyTorch counting check, skipped without PyTorch), `frontend/src/ArchLevel.tsx`
+(a fourth Chip Studio level and a Simulate option in hardware projects), `docs/CHIP_STUDIO.md` section.
+
+---
+
+## Stage 2: silicon level (outline)
+
+- **Process kit**: SkyWater sky130 via `volare` (open, Apache 2.0), installed on demand like engines. BSIM4 models in
+  ngspice; process corners (TT, FF, SS, FS, SF), temperature, Monte Carlo mismatch.
+- **Circuits** (parametrised, each with a schematic view and an exported netlist): inverter and ring oscillator (sanity:
+  delay vs published sky130 figures), **6T SRAM bitcell** (read/write margins, read energy and time), **1T1R** cell
+  with the existing RRAM/PCM device models as a Verilog-A or behavioural element, **sense amplifier**, **SAR ADC**
+  (energy per conversion, effective bits), a small crossbar with real access transistors (replacing today's ideal one).
+- **Transient analysis**: pulses, timing, energy per operation (∫ V·I dt from the supply).
+- **Output feeds stage 1**: "use this SRAM's measured pJ/byte" and "use this ADC's pJ/conversion" become design fields
+  with the run as their source.
+- Later: a schematic editor (parts dragged and wired), already listed under *Next* in CHIP_STUDIO.md.
+
+## Stage 3: logic → layout (outline)
+
+- Blocks: the existing adders and multipliers, a MAC unit with accumulator, a small systolic array tile, user Verilog.
+- Yosys synthesis to sky130 standard cells (real cell counts), OpenROAD place and route (OpenROAD-flow-scripts): area,
+  worst slack and max clock, power with switching activity from simulation (the existing activity estimate, then
+  Icarus/Verilator traces).
+- A layout viewer (GDS rendered to the browser, layers toggleable).
+- Feeds stage 1: pJ/MAC and MAC/s per mm² for the compute fields. A block small enough could go to a shared shuttle run
+  (e.g. Tiny Tapeout); Blocky prepares the files, never submits them.
+
+## Stage 4: optics (outline)
+
+Diffractive layers as trainable phase masks; light propagates between them by the angular-spectrum method; trained on a
+small task (MNIST first, as in Lin et al.), then reported with fabrication effects (thickness quantisation, layer
+misalignment, absorption). Exports layer thickness maps.
+
+## Stage 5: coupling (outline)
+
+One chip design used at every level: its cells and converters from stage 2, its digital blocks from stage 3, its memory
+traffic from stage 1, and its arithmetic in the hardware lab, with every number traceable to the run it came from.
+
+---
+
+## Stage 6: model in silicon (outline)
+
+A model whose weights never change can be built *into* the chip instead of loaded into it: multipliers by a constant
+(synthesis folds each weight into the logic, so zero weights cost nothing and powers of two become wires), a mask ROM,
+or analog arrays with fixed conductances. For a small model (MNIST MLP first, then a tiny language model's layers):
+area, energy per inference and accuracy versus the same model on a programmable chip, through the existing levels. The
+trade-off reported: what is saved, and that the chip can never be updated.
+
+## Papers that seed the Papers tab
+
+| Paper | Question it answers here |
+|---|---|
+| X. Lin et al., All-optical machine learning using diffractive deep neural networks, *Science* 2018 | Can a material's shape hold learned weights? (stage 4) |
+| M. Le Gallo et al., A 64-core mixed-signal in-memory compute chip based on phase-change memory for deep neural network inference, *Nature Electronics* 2023 | Weights stored as conductances; how much digital and communication remains (stages 1, 2) |
+| W. Kwon et al., Efficient Memory Management for Large Language Model Serving with PagedAttention, SOSP 2023 | What the KV cache is and how it grows (stage 1) |
+| A. Gu, T. Dao, Mamba: Linear-Time Sequence Modeling with Selective State Spaces, 2023 | A fixed-size state instead of a growing cache (stage 1) |
+| A. Parashar et al., Timeloop: A Systematic Approach to DNN Accelerator Evaluation, ISPASS 2019 | Mapping workloads to memory hierarchies (stage 1; detailed mapping later) |
+| T. Andrulis, J. Emer, V. Sze, CiMLoop, ISPASS 2024 | Compute-in-memory energy modelling (stages 1, 2) |
+| M. Horowitz, Computing's energy problem, ISSCC 2014 | Energy per operation and per memory access (stage 1 illustrative constants) |
+| DeepSeek-AI, DeepSeek-Coder, 2024 | Specialised (code) models: compare at equal size and quantization with Experiments |
+
+## Decisions
+
+1. Tabs as above (Simulate holds every level).
+2. Stage 1 presets: all of them (this machine, GPU-like, laptop, SRAM-resident, analog in-memory).
+3. Stage 2 process kit: sky130 first; IHP SG13G2 later.

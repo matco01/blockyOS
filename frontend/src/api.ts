@@ -372,7 +372,54 @@ export type ProjectCode = { id: number; name: string; created_at: number };
 export type Project = {
   id: number; name: string; goal: string; created_at: number; updated_at: number; last_activity: number;
   experiments: ProjectExperiment[]; code: ProjectCode[];
+  kind?: "model" | "hardware"; hardware?: { designs: number; runs: number };
 };
+
+/** Chip Studio, architecture level (backend/app/archlab.py). */
+export type ArchMemory = { name: string; capacity_bytes: number; bandwidth_Bps: number; read_pj_per_byte: number; write_pj_per_byte: number; on_chip?: boolean; source?: string };
+export type ArchDesign = {
+  name?: string; about?: string; memories: ArchMemory[];
+  compute: { macs_per_s: number; pj_per_mac: number; source?: string };
+  weights: { placement: "streamed" | "resident" | "in_memory"; memory?: string };
+  in_memory?: { rows: number; cols: number; arrays: number; devices_per_weight: number; pj_per_mac: number; pj_per_dac: number; pj_per_adc: number; op_time_s: number; source?: string };
+  kv_memory: string; state_memory: string; act_memory: string;
+};
+export type ArchBytes = { weights: number; kv_read: number; kv_write: number; state_read: number; state_write: number; activations: number };
+export type ArchResult = {
+  model: { name: string; layers: number; layer_types: Record<string, number>; weights: number; weight_bytes: number; kv_bytes_per_token: number; state_bytes: number };
+  design: { name: string; placement: string }; context: number; batch: number;
+  per_token: { bytes: ArchBytes; bytes_total: number; macs: number; energy_pj: Record<string, number>; energy_j: number; time_s: number; time_by_resource_s: Record<string, number> };
+  tokens_per_s: number | null; bottleneck: string; live_share: number; fits: boolean;
+  fit: { memory: string; needed_bytes: number; capacity_bytes: number; ratio: number; unit?: string }[];
+  array: { macs: number; dac: number; adc: number; ops: number; arrays_needed: number } | null;
+  prefill?: { prompt: number; macs: number; time_s: number; bottleneck: string }; note: string;
+};
+export type ArchPoint = { x: number; tokens_per_s: number | null; energy_j: number; bytes: ArchBytes; bytes_total: number; live_share: number; bottleneck: string; fits: boolean };
+export type ArchSweep = { vary: string; label: string; series: { label: string; index: number; points: ArchPoint[]; crossover: number | null }[] };
+export type ArchCase = { label?: string; model: unknown; design: unknown };
+export type ArchPresets = {
+  models: Record<string, { name: string; about: string; layers: number; weights: number }>;
+  designs: Record<string, ArchDesign>; sources: Record<string, string>; sweep_keys: Record<string, string>;
+  studies: { id: string; title: string; about: string; cases: ArchCase[]; vary: string }[];
+};
+/** The hardware canvas: wired blocks are the design (backend/app/hwcanvas.py). */
+export type CanvasBlockType = "model" | "memory" | "compute" | "array" | "dac" | "adc" | "note";
+export type CanvasBlock = { id: string; type: CanvasBlockType; label?: string; x: number; y: number; params?: Record<string, unknown> };
+export type CanvasWire = { id: string; from: { block: string; port: string }; to: { block: string; port: string } };
+export type CanvasGraph = { name?: string; blocks: CanvasBlock[]; wires: CanvasWire[]; view?: { x: number; y: number; k: number } };
+export type CanvasIssue = { block: string | null; level: "error" | "warning"; message: string };
+export type CanvasEval = { issues: CanvasIssue[]; design: ArchDesign | null; result: ArchResult | null;
+  blocks: Record<string, { energy_j?: number; busy?: number; fill?: number; bottleneck?: boolean; conversions?: number }> };
+export type SiStat = { mean: number | null; sd: number | null; min: number | null; max: number | null; n: number; failed: number };
+export type SiResult = { circuit: string; settings: Record<string, number | string>; results: Record<string, SiStat | number>;
+  memory_block?: { read_pj_per_byte: number | null; write_pj_per_byte: number | null; scope: string };
+  netlist?: string; netlists?: Record<string, string> };
+export type SiStatus = { ngspice: string | null; pdk: string | null; ready: boolean; install: string | null; corners: string[];
+  defaults: { inverter: Record<string, number | string>; sram: Record<string, number | string> } };
+export type HwDesign = { id: number; project_id: number; parent_id: number | null; name: string; note: string; design: ArchDesign; created_at: number };
+export type HwRun = { id: number; project_id: number; design_id: number | null; level: string; label: string; config: Record<string, unknown>; results: Record<string, unknown>; status: string; created_at: number };
+export type HwPaper = { id: number; project_id: number; title: string; authors: string; year: number | null; url: string; question: string; notes: string };
+export type HwCompare = { model: unknown; context: number; batch: number; designs: { id: number; name: string; parent_id: number | null; note: string; tokens_per_s: number | null; energy_j: number; live_share: number; bottleneck: string; fits: boolean; bytes_total: number; vs_parent?: { speed: number | null; energy: number | null } }[] };
 
 /** Sends a file as the raw request body (PUT), reporting progress from 0 to 1. Large files stream to disk on the box. */
 export function upload<T>(url: string, file: Blob, onProgress?: (fraction: number) => void): Promise<T> {
@@ -492,7 +539,33 @@ export const api = {
   experimentCreate: (name: string, model: string, projectId?: number) => json<{ id: number }>("/api/experiments", send("POST", { name, model, project_id: projectId ?? null })),
   projects: () => json<{ projects: Project[]; unassigned: { experiments: ProjectExperiment[]; code: ProjectCode[] } }>("/api/projects"),
   project: (id: number) => json<Project>(`/api/projects/${id}`),
-  projectCreate: (name: string, goal: string) => json<{ id: number }>("/api/projects", send("POST", { name, goal })),
+  projectCreate: (name: string, goal: string, kind: "model" | "hardware" = "model") => json<{ id: number }>("/api/projects", send("POST", { name, goal, kind })),
+  archPresets: () => json<ArchPresets>("/api/arch/presets"),
+  archModels: () => json<{ models: { file: string; name?: string; layers?: number; types?: string[]; error?: string }[] }>("/api/arch/models"),
+  archRun: (body: unknown) => json<ArchResult>("/api/arch/run", send("POST", body)),
+  archSweep: (body: unknown) => json<ArchSweep>("/api/arch/sweep", send("POST", body)),
+  archCalibrate: (model: string) => json<{ predicted_tokens_per_s: number | null; bottleneck: string; measured: { run_id: number; label: string; tg: number } | null; measured_over_predicted?: number; note: string }>(`/api/arch/calibrate?model=${encodeURIComponent(model)}`),
+  hw: (pid: number) => json<{ designs: HwDesign[]; runs: HwRun[]; papers: HwPaper[] }>(`/api/hwprojects/${pid}`),
+  hwDesignAdd: (pid: number, body: { name: string; note?: string; parent_id?: number | null; design: unknown }) => json<{ id: number }>(`/api/hwprojects/${pid}/designs`, send("POST", body)),
+  hwDesignPatch: (pid: number, did: number, body: { name?: string; note?: string }) => json<HwDesign>(`/api/hwprojects/${pid}/designs/${did}`, send("PATCH", body)),
+  hwDesignDelete: (pid: number, did: number) => json(`/api/hwprojects/${pid}/designs/${did}`, { method: "DELETE" }),
+  hwArchitecture: (pid: number, body: unknown) => json<{ id: number; results: ArchResult | ArchSweep }>(`/api/hwprojects/${pid}/architecture`, send("POST", body)),
+  hwCompare: (pid: number, body: unknown) => json<HwCompare>(`/api/hwprojects/${pid}/compare`, send("POST", body)),
+  hwRunGet: (pid: number, rid: number) => json<HwRun>(`/api/hwprojects/${pid}/runs/${rid}`),
+  hwRunDelete: (pid: number, rid: number) => json(`/api/hwprojects/${pid}/runs/${rid}`, { method: "DELETE" }),
+  hwCanvas: (pid: number) => json<CanvasGraph>(`/api/hwprojects/${pid}/canvas`),
+  hwCanvasPut: (pid: number, g: CanvasGraph) => json(`/api/hwprojects/${pid}/canvas`, send("PUT", g)),
+  hwCanvasEvaluate: (pid: number, graph: CanvasGraph, context: number, batch: number) =>
+    json<CanvasEval>(`/api/hwprojects/${pid}/canvas/evaluate`, send("POST", { graph, context, batch })),
+  hwCanvasVersion: (pid: number, body: { graph: CanvasGraph; name: string; note?: string; parent_id?: number | null }) =>
+    json<{ id: number }>(`/api/hwprojects/${pid}/canvas/version`, send("POST", body)),
+  hwDesignCanvas: (pid: number, did: number) => json<CanvasGraph>(`/api/hwprojects/${pid}/designs/${did}/canvas`),
+  siliconStatus: () => json<SiStatus>("/api/silicon/status"),
+  siliconRun: (body: unknown) => json<SiResult>("/api/silicon/run", send("POST", body)),
+  siliconSweep: (body: unknown) => json<{ vary: string; label: string; points: { x: number | string; results: SiResult["results"]; memory_block?: SiResult["memory_block"] }[] }>("/api/silicon/sweep", send("POST", body)),
+  hwPaperAdd: (pid: number, body: Partial<HwPaper>) => json<{ id: number }>(`/api/hwprojects/${pid}/papers`, send("POST", body)),
+  hwPaperPatch: (pid: number, id: number, body: Partial<HwPaper>) => json(`/api/hwprojects/${pid}/papers/${id}`, send("PATCH", body)),
+  hwPaperDelete: (pid: number, id: number) => json(`/api/hwprojects/${pid}/papers/${id}`, { method: "DELETE" }),
   projectUpdate: (id: number, body: { name?: string; goal?: string }) => json<Project>(`/api/projects/${id}`, send("PATCH", body)),
   projectDelete: (id: number) => json(`/api/projects/${id}`, { method: "DELETE" }),
   projectAssign: (kind: "experiment" | "code", id: number, projectId: number | null) => json("/api/projects/assign", send("PUT", { kind, id, project_id: projectId })),

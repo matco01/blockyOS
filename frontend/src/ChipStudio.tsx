@@ -4,7 +4,8 @@
  * lab: a real model on a simulated chip). Guided mode adds lessons; Researcher mode adds every setting, data and exports.
  */
 import { useMemo, useState } from "react";
-import { Binary, Cpu, Waves, Zap } from "lucide-react";
+import { Binary, Cpu, Network, Waves, Zap } from "lucide-react";
+import ArchLevel from "./ArchLevel";
 import CircuitLevel from "./CircuitLevel";
 import HardwareLab from "./HardwareLab";
 import LogicLevel from "./LogicLevel";
@@ -17,6 +18,7 @@ import "./hwlab.css";
 const LEVELS: { id: Level; name: string; sub: string; icon: typeof Zap }[] = [
   { id: "circuit", name: "Circuit", sub: "physics: volts, currents", icon: Waves },
   { id: "logic", name: "Logic", sub: "gates: ones and zeros", icon: Binary },
+  { id: "arch", name: "Architecture", sub: "memory, energy, speed", icon: Network },
   { id: "chip", name: "Chip", sub: "run a real AI model", icon: Cpu },
 ];
 
@@ -81,6 +83,15 @@ The crossbar in the circuit level does a whole column of multiply-adds in one re
     logic: { kind: "multiplier", bits: 8, A: 200, B: 123 },
   },
   {
+    id: "memory", level: "arch", title: "Where the time goes", sub: "Moving data costs more than math",
+    body: String.raw`To write one word, a model reads **every weight** it has, plus its **live memory** of the conversation. On most chips the weights sit in memory chips next to the processor and travel to it for every token. Moving a byte costs far more energy than multiplying with it.
+
+A transformer's live memory is the **KV cache**: it grows with every token of the conversation. A recurrent model like **Mamba** keeps a fixed-size state instead.
+
+So: if the weights never had to move (kept *inside* the memory arrays, as in the circuit level), how much of the problem is left?`,
+    tries: ["Press “Try the study” at the top.", "Drag the context slider to 64k and watch the transformer's KV cache bar grow.", "Compare the lines: which one stays flat as the conversation grows?"],
+  },
+  {
     id: "model", level: "chip", title: "Run an AI model on a chip", sub: "Thousands of crossbars, one real model",
     body: String.raw`Now put a whole AI model on simulated chips. Every weight matrix is split into crossbar **tiles**, with converters at the edges (a **DAC** turns numbers into voltages, an **ADC** turns currents back into numbers). Or the chip is digital, with 8-bit or 4-bit numbers.
 
@@ -136,6 +147,10 @@ export default function ChipStudio() {
             {/* All levels stay mounted, so switching between them keeps each one's circuit. */}
             <div hidden={level !== "circuit"}><CircuitLevel lesson={forLevel("circuit")} pro={pro} /></div>
             <div hidden={level !== "logic"}><LogicLevel lesson={forLevel("logic")} pro={pro} /></div>
+            <div hidden={level !== "arch"}>
+              {!pro && lesson.level === "arch" && <div className="cs-chip" style={{ marginBottom: 14 }}><LessonCard lesson={lesson} /></div>}
+              <ArchLevel pro={pro} />
+            </div>
             <div hidden={level !== "chip"}>
               {!pro && lesson.level === "chip" && <div className="cs-chip" style={{ marginBottom: 14 }}><LessonCard lesson={lesson} /></div>}
               <div className="cs-chip"><HardwareLab embedded /></div>

@@ -6,6 +6,7 @@ Chip Studio shows how AI hardware computes, at three levels you can switch betwe
 |---|---|---|
 | **Circuit** | A crossbar array: inputs as voltages, weights as device conductances, outputs as column currents | ngspice (`backend/app/circuitlab.py`) |
 | **Logic** | Adders and multipliers built from gates | built-in gate simulator (`frontend/src/logicsim.ts`) |
+| **Architecture** | Bytes, energy and time per generated token for a model on a chip | analytic, exact counts (`backend/app/archlab.py`, [HARDWARE_PROJECTS.md](HARDWARE_PROJECTS.md) stage 1b) |
 | **Chip** | A real model on a simulated chip | the hardware lab ([HARDWARE_LAB.md](HARDWARE_LAB.md)) |
 
 In the app: All tools → **Chip Studio**. In the **Guided** workspace a lesson rail walks through the levels (seven
@@ -92,8 +93,8 @@ The hardware lab, unchanged: a real model on a simulated analog or digital chip.
 ## Next
 
 Free drawing (parts dragged onto the canvas and wired by hand), transient analysis (pulses, timing, energy per read),
-synthesis of the logic circuits with Yosys for real cell counts, and level 2 of the hardware lab (architecture: memory,
-bandwidth, speed and energy per answer).
+synthesis of the logic circuits with Yosys for real cell counts, and the levels planned in [HARDWARE_PROJECTS.md](HARDWARE_PROJECTS.md)
+(transistors on an open process kit, Verilog to layout, optics, models built into silicon).
 
 ## References
 
