@@ -103,7 +103,8 @@ def _simulate(cell: str, in_pin: str, out_pin: str, others: dict, slew_ns: float
         f"meas tran d_up trig v(a) val={v / 2} rise=1 targ v(y) val={v / 2} cross=1",
         f"meas tran d_dn trig v(a) val={v / 2} fall=1 targ v(y) val={v / 2} cross=2",
         ".endc", ".end"]
-    r = silicon._run("\n".join(net), 1)
+    # Slow inputs and heavy loads make long transients, and a busy machine stretches them: a generous limit.
+    r = silicon._run("\n".join(net), 1, timeout=900)
     # Inverting cells: the input rising makes the output fall (cell_fall), the input falling makes it rise (cell_rise).
     return {"fall_s": r.get("d_up", math.nan), "rise_s": r.get("d_dn", math.nan)}
 
