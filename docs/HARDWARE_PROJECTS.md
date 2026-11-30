@@ -121,6 +121,16 @@ waited for. Settings: `chip.<setting>` (ADC and DAC bits, time after programming
 and read noise σ, the 1T1R column gain error and spread) or `preset`; metrics: KL divergence, same top token,
 perplexity, matrix output error, each with the hardware lab's own 95 % interval over its manufactured chips.
 
+First model studies (SmolLM2-135M on CPU, analog PCM preset, 3 chips per point, 4 text chunks, so absolute values
+are rough; exact model perplexity 20.9):
+
+- *ADC bits*: 4 bits break the model (KL 7.7, perplexity about 48,000); 6 bits KL 0.78 ± 0.11; 8 bits 0.58 ± 0.10.
+  Beyond 6 bits the devices, not the converter, limit accuracy.
+- *Age, with and without global drift compensation* (8-bit converters): with compensation KL 0.50 at one minute,
+  0.76 after a day, 1.02 after a month, 1.35 ± 0.20 after a year (perplexity 35 → 85); without it 2.7 after an hour
+  and over 7 after a year (broken). The difference is within the noise at one minute and clear from one hour on.
+  Compensation is essential but not enough: such a chip would need recalibration within weeks.
+
 **Validation against the foundry (built):** `backend/app/hwvalidate.py`, Chip Studio → Transistors → *How accurate is
 this?*, `GET/POST /api/silicon/validation`. The sky130_fd_sc_hd liberty (typical, 25 °C, 1.8 V) gives every cell's
 delay for 7 × 7 input slews (20-80 %) and loads; the same cells, from the foundry's own transistor netlists, are
