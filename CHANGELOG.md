@@ -7,6 +7,10 @@ with each release. Results are only comparable within one protocol version.
 ## [Unreleased]
 
 ### Added
+- **The chip as a schematic.** Canvas blocks are drawn as ICs (reference designators, numbered pins, package
+  outlines) with right-angled wires and results as annotations. A memory, array or ADC block opens its own editable
+  transistor schematic (6T SRAM cell read, 1T1R compute cell, StrongARM comparator), saved with the design. The
+  editor gains an initial-voltage marker and GND labels.
 - **Schematic editor.** Draw transistor circuits with standard symbols (sky130 NMOS and PMOS, resistors, capacitors,
   sources, rails, labels, probes), wire them pin to pin, and simulate them on sky130 in ngspice: waveforms at the
   probes, operating-point voltages on the schematic, DC sweeps, corners, temperature and Monte Carlo chips. The

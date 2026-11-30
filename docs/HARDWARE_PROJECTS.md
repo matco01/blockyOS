@@ -54,11 +54,21 @@ in the circuit.
 Feedback on the block canvas: it looked like Scratch, an abstraction rather than a picture of the real thing. The
 canvas is being rebuilt as a real schematic editor (KiCad-style symbols and pins) at every level, with a research loop
 around it. Plan: (1) the transistor-level editor, built; (2) the chip level as IC symbols with pins, diving into a
-part's own editable schematic; (3) the research loop: a question, variants, sweeps over chips with confidence
+part's own editable schematic, built; (3) the research loop: a question, variants, sweeps over chips with confidence
 intervals, checks against published values, exportable figures; KiCad import and export.
 
-**Built:** `frontend/src/SchematicEditor.tsx`, `backend/app/schematic.py`, API `/api/schematic`. In Chip Studio
-(Transistors → Draw a circuit) and in a hardware project's canvas (Memory → Draw your own circuit).
+**Chip level (built):** every canvas block is drawn as an IC: reference designator (U1, U2, … in placement order),
+its name and kind, numbered pins on the package edges (inputs left, outputs right), right-angled schematic wires on
+schematic paper (each output pin's wires turn on their own lane), and results as annotations under the package (busy,
+energy per token, fill, the bottleneck, problems). Double-clicking a Memory, Array or ADC block opens **its own
+schematic** in the editor, saved with the canvas in the block's `schematic` parameter: a 6T SRAM cell read through
+precharged bitlines, a 1T1R compute cell with a sense resistor, the StrongARM comparator. The earlier fixed studies
+stay as a second tab. All three templates were run through the backend: the SRAM's bitline discharges after the word
+line while the stored 0 survives (read disturb 0.15 V); the 1T1R cell gives 12 µA at 0.5 V against an ideal 12.5 µA;
+the comparator resolves a 10 mV difference the right way and resets.
+
+**Transistor level (built):** `frontend/src/SchematicEditor.tsx`, `backend/app/schematic.py`, API `/api/schematic`.
+In Chip Studio (Transistors → Draw a circuit) and in a hardware project's canvas (inside a part).
 
 - Symbols: sky130 1.8 V NMOS and PMOS (width, length), resistor, capacitor, voltage source (DC, pulse, sine), current
   source, ground, supply rail, net label, probe. Place, rotate (R), move, wire with L-shaped routing (W), delete,
@@ -71,7 +81,10 @@ intervals, checks against published values, exportable figures; KiCad import and
 - **Safety:** ngspice can run shell commands from a netlist, so the netlist is built only from checked numbers and
   names (letters, digits, underscore); nothing typed reaches it as text (tests try injecting through a label and a
   width).
-- Templates: inverter, inverter chain, RC low-pass, current mirror. Tests: the drawn inverter inverts, the RC reaches
+- An *initial voltage* marker (`.ic`) starts a node at a given voltage, so a latch or memory cell holds a known state;
+  a label named GND joins ground; a probe or marker that touches nothing is reported by name.
+- Templates: SRAM cell read, 1T1R compute cell, StrongARM comparator, inverter, inverter chain, RC low-pass, current
+  mirror. Tests: the drawn inverter inverts, the RC reaches
   1 − 1/e at one time constant, T junctions and labels connect.
 
 ## A real model on the drawn chip (built)

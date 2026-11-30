@@ -52,6 +52,10 @@ def test_nothing_unchecked_reaches_ngspice():
         schematic.netlist(bad, silicon._common({}, {"corner": "tt", "temp_c": 27, "vdd": 1.8, "trials": 1, "seed": 1}), False)
     with pytest.raises(ValueError):
         schematic.connectivity({"parts": [part("A", "memristor", 0, 0)], "wires": []})
+    floating = inverter()
+    floating["parts"].append(part("Px", "probe", 40, 40))
+    with pytest.raises(ValueError, match="touches nothing"):
+        schematic.netlist(floating, silicon._common({}, {"corner": "tt", "temp_c": 27, "vdd": 1.8, "trials": 1, "seed": 1}), False)
     no_ground = {"parts": [part("R1", "res", 0, 0)], "wires": []}
     with pytest.raises(ValueError):
         schematic.netlist(no_ground, silicon._common({}, {"corner": "tt", "temp_c": 27, "vdd": 1.8, "trials": 1, "seed": 1}), False)
@@ -83,3 +87,31 @@ def test_rc_time_constant():
     v, x = run["probes"][r["probes"][0]], run["x"]
     i = min(range(len(x)), key=lambda k: abs(x[k] - 100e-12))
     assert v[i] == pytest.approx(1 - 2.718281828 ** -1, abs=0.02)
+
+
+def test_gnd_label_and_initial_voltage():
+    s = {"parts": [part("R1", "res", 0, 0), part("L1", "label", 0, 2, name="GND"), part("G", "gnd", 9, 9),
+                   part("V", "vdd", 0, -2, name="VDD"), part("I", "ic", 0, -2, voltage=1.0)], "wires": []}
+    c = schematic.connectivity(s)["pins"]
+    assert c["R1.b"] == "0" and c["R1.a"] == "vdd"
+    net, _, _ = schematic.netlist(s, silicon._common({}, {"corner": "tt", "temp_c": 27, "vdd": 1.8, "trials": 1, "seed": 1}), False)
+    assert ".ic v(vdd)=1" in net
+
+
+@needs_sky130
+def test_latch_starts_where_it_is_told():
+    """Two cross-coupled inverters (a memory bit): the initial-voltage marker decides which state it holds."""
+    def latch(v0):
+        parts, wires = [], []
+        for tag, a, b, x in (("A", "q", "qb", 0), ("B", "qb", "q", 8)):
+            parts += [part(f"{tag}P", "pmos", x, 0), part(f"{tag}N", "nmos", x, 6),
+                      part(f"{tag}V", "vdd", x + 1, -4, name="VDD"), part(f"{tag}G", "gnd", x + 1, 10),
+                      part(f"{tag}i", "label", x - 2, 3, name=a), part(f"{tag}o", "label", x + 3, 3, name=b)]
+            wires += [wire((x + 1, 2), (x + 1, 4)), wire((x + 1, 3), (x + 3, 3)), wire((x - 2, 0), (x - 2, 6)),
+                      wire((x + 1, 8), (x + 1, 10)), wire((x + 1, -2), (x + 1, -4))]
+        parts += [part("Iq", "ic", 3, 3, voltage=v0), part("Pq", "probe", 3, 3)]
+        return {"parts": parts, "wires": wires}
+    for v0, want_high in ((1.8, True), (0.0, False)):
+        r = schematic.simulate({"schematic": latch(v0), "analysis": {"type": "tran", "stop": 200e-12, "step": 1e-12}})
+        q = r["runs"][0]["probes"][r["probes"][0]]
+        assert (q[-1] > 1.6) if want_high else (q[-1] < 0.2)

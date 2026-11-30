@@ -137,14 +137,44 @@ span.arch-ok::before, span.arch-bad::before { content: none; }
 .hc-save .flow-toolbar { margin: 0; }
 .hc-msg { margin: 0; }
 .hc-body { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 12px; height: calc(100vh - 250px); min-height: 560px; }
-.hc-canvas { position: relative; overflow: hidden; border-radius: var(--r-card); background-color: var(--surface-2); box-shadow: var(--shadow-card);
-  background-image: radial-gradient(var(--hc-dot, rgba(24, 24, 27, 0.13)) 1px, transparent 1.2px); cursor: grab; touch-action: none; user-select: none; }
+.hc-canvas { position: relative; overflow: hidden; border-radius: var(--r-card); background-color: var(--sx-paper); box-shadow: var(--shadow-card);
+  background-image: radial-gradient(var(--sx-grid) 1.1px, transparent 1.3px); cursor: grab; touch-action: none; user-select: none;
+  --sx-paper: #f6f5ef; --sx-grid: rgba(60, 60, 40, 0.18); --sx-ink: #8a2a2a; --sx-wire: #1f6f43; --sx-text: #2b4a6b; }
+@media (prefers-color-scheme: dark) { :root:where(:not([data-theme="light"])) .hc-canvas { --sx-paper: #16171b; --sx-grid: rgba(255, 255, 255, 0.09); --sx-ink: #e5837a; --sx-wire: #5cc98a; --sx-text: #8fb8e0; } }
+:root[data-theme="dark"] .hc-canvas { --sx-paper: #16171b; --sx-grid: rgba(255, 255, 255, 0.09); --sx-ink: #e5837a; --sx-wire: #5cc98a; --sx-text: #8fb8e0; }
+/* Blocks as ICs: a package outline, the reference above, pins with numbers, results as annotations. */
+.hc-block.ic { background: color-mix(in srgb, var(--sx-paper) 70%, #fffbe6); border: 2px solid var(--sx-ink); border-radius: 3px; box-shadow: none;
+  font-family: var(--mono); color: var(--sx-ink); overflow: visible; }
+:root[data-theme="dark"] .hc-block.ic { background: color-mix(in srgb, var(--sx-paper) 85%, #3a2a10); }
+.hc-block.ic header { border-bottom: 1px dashed color-mix(in srgb, var(--sx-ink) 40%, transparent); justify-content: space-between; }
+.hc-block.ic header b { color: var(--sx-ink); font-size: 13px; flex: 0 1 auto; }
+.hc-block.ic header svg { display: none; }
+.ic-kind { font-size: 10.5px; color: var(--sx-text); text-transform: uppercase; letter-spacing: 0.04em; }
+.ic-ref { position: absolute; left: 0; top: -20px; font-size: 12px; font-weight: 700; color: var(--sx-ink); }
+.hc-block.ic .hc-port { color: var(--sx-ink); font-size: 11px; gap: 0; }
+.hc-block.ic .hc-port.in { left: -18px; }
+.hc-block.ic .hc-port.out { right: -18px; }
+.hc-block.ic .hc-port i { width: 9px; height: 9px; border-width: 2px; border-color: var(--sx-ink); background: var(--sx-paper); }
+.hc-block.ic .hc-port.in i { margin-left: -4.5px; }
+.hc-block.ic .hc-port.out i { margin-right: -4.5px; }
+.ic-stub { display: block; width: 13.5px; height: 2px; background: var(--sx-ink); }
+.ic-num { position: relative; top: -8px; font-size: 9px; color: var(--sx-text); width: 0; overflow: visible; white-space: nowrap; }
+.hc-port.in .ic-num { left: -14px; }
+.hc-port.out .ic-num { left: 4px; }
+.ic-pin { padding: 0 6px; text-transform: uppercase; font-size: 10.5px; letter-spacing: 0.02em; }
+.hc-block.ic .hc-sum { color: var(--sx-text); font-size: 11px; }
+.ic-notes { position: absolute; top: calc(100% + 6px); left: 0; right: 0; display: flex; flex-wrap: wrap; gap: 2px 10px; font-size: 11px; color: var(--sx-text); }
+.ic-notes .over, .ic-issue { color: var(--danger); font-weight: 600; }
+.ic-hot { color: var(--sx-ink); font-weight: 700; }
+.hc-block.ic.hot { box-shadow: 0 0 0 4px color-mix(in srgb, var(--series-3) 28%, transparent); }
+.hc-block.ic.sel { border-color: var(--accent); }
+.hc-block.ic.bad { border-style: dashed; }
 .hc-canvas:active { cursor: grabbing; }
 @media (prefers-color-scheme: dark) { :root:where(:not([data-theme="light"])) .hc-canvas { --hc-dot: rgba(255, 255, 255, 0.08); } }
 :root[data-theme="dark"] .hc-canvas { --hc-dot: rgba(255, 255, 255, 0.08); }
 .hc-world { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
 .hc-wires { position: absolute; left: 0; top: 0; }
-.hc-wire { fill: none; stroke: var(--text-3); stroke-width: 2.5; pointer-events: none; }
+.hc-wire { fill: none; stroke: var(--sx-wire, var(--text-3)); stroke-width: 2.5; pointer-events: none; stroke-linejoin: round; }
 .hc-wire.weights { stroke: var(--series-1); }
 .hc-wire.kv { stroke: var(--series-2); }
 .hc-wire.state { stroke: var(--series-3); }

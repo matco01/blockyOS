@@ -29,6 +29,7 @@ PINS = {
     "vdd": {"x": (0, 0)},
     "label": {"x": (0, 0)},
     "probe": {"x": (0, 0)},
+    "ic": {"x": (0, 0)},
 }
 
 
@@ -127,7 +128,7 @@ def connectivity(sch: dict) -> dict:
     ground = set()
     for p in parts:
         root = u.find(pin_at[f"{p['id']}.x"]) if "x" in PINS[p["type"]] else None
-        if p["type"] == "gnd":
+        if p["type"] == "gnd" or (p["type"] == "label" and str((p.get("params") or {}).get("name", "")).lower() == "gnd"):
             ground.add(root)
         elif p["type"] in ("label", "vdd"):
             n = str((p.get("params") or {}).get("name") or ("VDD" if p["type"] == "vdd" else ""))
@@ -145,7 +146,7 @@ def connectivity(sch: dict) -> dict:
         if p["type"] in ("label", "vdd"):
             n = str((p.get("params") or {}).get("name") or "VDD")
             root = u.find(pin_at[f"{p['id']}.x"])
-            if root != gnd_root:
+            if root != gnd_root and n.lower() != "gnd":
                 names.setdefault(root, n.lower())
     k = 0
     for pt in sorted(pin_at.values()):
@@ -155,7 +156,13 @@ def connectivity(sch: dict) -> dict:
         elif root not in names:
             k += 1
             names[root] = f"net__{k}"  # unnamed nets; the double underscore keeps them apart from labels
-    return {"pins": {pin: names[u.find(pt)] for pin, pt in pin_at.items()}, "ground": gnd_root is not None}
+    pins = {pin: names[u.find(pt)] for pin, pt in pin_at.items()}
+    # How many pins each net reaches, and whether a wire touches it (a probe alone on a net measures nothing).
+    wired = {names[u.find(a)] for s in segments for a in s if u.find(a) in names}
+    count: dict[str, int] = {}
+    for n in pins.values():
+        count[n] = count.get(n, 0) + 1
+    return {"pins": pins, "ground": gnd_root is not None, "pin_count": count, "wired": sorted(wired)}
 
 
 def _source(p: dict, what: str) -> str:
@@ -180,9 +187,15 @@ def netlist(sch: dict, settings: dict, mismatch: bool) -> tuple[str, list[str], 
         raise ValueError("Place a ground symbol: every circuit needs a reference (node 0)")
     pins = con["pins"]
     parts = sch["parts"]
+    for p in parts:
+        if p["type"] in ("probe", "ic"):
+            net = pins[f"{p['id']}.x"]
+            if con["pin_count"].get(net, 0) < 2 and net not in con["wired"]:
+                what = "A probe" if p["type"] == "probe" else "An initial-voltage marker"
+                raise ValueError(f"{what} ({p['id']}) touches nothing: put it on a wire or a pin")
     vdd_net = next((pins[f"{p['id']}.x"] for p in parts if p["type"] == "vdd"), None)
     L = silicon._header("Schematic", settings, mismatch)
-    supplies, probes = [], []
+    supplies, probes, ics = [], [], {}
     rails_done = set()
     for k, p in enumerate(parts, 1):
         t, q, pid = p["type"], p.get("params") or {}, p["id"]
@@ -214,6 +227,13 @@ def netlist(sch: dict, settings: dict, mismatch: bool) -> tuple[str, list[str], 
         elif t == "probe":
             if n("x") not in probes:
                 probes.append(n("x"))
+        elif t == "ic":
+            # A starting voltage: the operating point is solved with this node held there, so a latch or a memory cell
+            # starts in a known state instead of balancing in the middle.
+            if n("x") != "0":
+                ics[n("x")] = _num(q.get("voltage", 0), "Initial voltage", -10, 10)
+    if ics:
+        L.append(".ic " + " ".join(f"v({net})={v:.6g}" for net, v in ics.items()))
     if len(probes) > MAX_PROBES:
         raise ValueError(f"At most {MAX_PROBES} probes")
     if not any(p["type"] in ("nmos", "pmos", "res", "cap", "vsrc", "isrc") for p in parts):

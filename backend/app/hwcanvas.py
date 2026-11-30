@@ -200,16 +200,16 @@ def from_design(design: dict, model="transformer") -> dict:
     for k, m in enumerate(d["memories"]):
         bid = f"mem{k}"
         ids[m["name"]] = bid
-        blocks.append({"id": bid, "type": "memory", "label": m["name"], "x": 420, "y": k * 170,
+        blocks.append({"id": bid, "type": "memory", "label": m["name"], "x": 460, "y": k * 230,
                        "params": {x: m[x] for x in ("capacity_bytes", "bandwidth_Bps", "read_pj_per_byte", "write_pj_per_byte", "on_chip")}})
-    blocks.append({"id": "compute", "type": "compute", "label": "Compute", "x": 0, "y": 420,
+    blocks.append({"id": "compute", "type": "compute", "label": "Compute", "x": 0, "y": 460,
                    "params": {x: d["compute"][x] for x in ("macs_per_s", "pj_per_mac")}})
     if d["weights"]["placement"] == "in_memory":
         im = d["in_memory"]
-        blocks += [{"id": "array", "type": "array", "label": "Crossbar arrays", "x": 420, "y": -260,
+        blocks += [{"id": "array", "type": "array", "label": "Crossbar arrays", "x": 460, "y": -300,
                     "params": {x: im[x] for x in ("rows", "cols", "arrays", "devices_per_weight", "pj_per_mac", "op_time_s")}},
-                   {"id": "dac", "type": "dac", "label": "DAC", "x": 120, "y": -260, "params": {"bits": 8, "pj_per_conversion": im["pj_per_dac"]}},
-                   {"id": "adc", "type": "adc", "label": "ADC", "x": 760, "y": -260, "params": {"bits": 8, "pj_per_conversion": im["pj_per_adc"]}}]
+                   {"id": "dac", "type": "dac", "label": "DAC", "x": 120, "y": -300, "params": {"bits": 8, "pj_per_conversion": im["pj_per_dac"]}},
+                   {"id": "adc", "type": "adc", "label": "ADC", "x": 820, "y": -300, "params": {"bits": 8, "pj_per_conversion": im["pj_per_adc"]}}]
         wires += [{"from": {"block": "model", "port": "weights"}, "to": {"block": "array", "port": "weights"}},
                   {"from": {"block": "dac", "port": "out"}, "to": {"block": "array", "port": "in"}},
                   {"from": {"block": "array", "port": "out"}, "to": {"block": "adc", "port": "in"}}]

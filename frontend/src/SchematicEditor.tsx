@@ -9,7 +9,7 @@ import { api } from "./api";
 import { si } from "./ArchLevel";
 import "./hwproject.css";
 
-export type PartType = "nmos" | "pmos" | "res" | "cap" | "vsrc" | "isrc" | "gnd" | "vdd" | "label" | "probe";
+export type PartType = "nmos" | "pmos" | "res" | "cap" | "vsrc" | "isrc" | "gnd" | "vdd" | "label" | "probe" | "ic";
 export type SPart = { id: string; type: PartType; x: number; y: number; rot: number; params: Record<string, number | string> };
 export type SWire = { id: string; points: [number, number][] };
 export type Schematic = { parts: SPart[]; wires: SWire[] };
@@ -22,14 +22,14 @@ const G = 24; // pixels per grid unit at zoom 1
 const PINS: Record<PartType, Record<string, Pt>> = {
   nmos: { g: [-2, 0], d: [1, -2], s: [1, 2] }, pmos: { g: [-2, 0], d: [1, -2], s: [1, 2] },
   res: { a: [0, -2], b: [0, 2] }, cap: { a: [0, -2], b: [0, 2] }, vsrc: { p: [0, -2], n: [0, 2] }, isrc: { p: [0, -2], n: [0, 2] },
-  gnd: { x: [0, 0] }, vdd: { x: [0, 0] }, label: { x: [0, 0] }, probe: { x: [0, 0] },
+  gnd: { x: [0, 0] }, vdd: { x: [0, 0] }, label: { x: [0, 0] }, probe: { x: [0, 0] }, ic: { x: [0, 0] },
 };
 const NAMES: Record<PartType, string> = { nmos: "NMOS", pmos: "PMOS", res: "Resistor", cap: "Capacitor", vsrc: "Voltage source", isrc: "Current source",
-  gnd: "Ground", vdd: "Supply rail", label: "Net label", probe: "Probe" };
+  gnd: "Ground", vdd: "Supply rail", label: "Net label", probe: "Probe", ic: "Initial voltage" };
 const DEFAULTS: Record<PartType, Record<string, number | string>> = {
   nmos: { w: 0.42, l: 0.15 }, pmos: { w: 0.84, l: 0.15 }, res: { value: 10000 }, cap: { value: 10e-15 },
   vsrc: { kind: "pulse", dc: 1.8, v1: 0, v2: 1.8, delay: 100e-12, rise: 20e-12, fall: 20e-12, width: 500e-12, period: 1e-9, offset: 0.9, amplitude: 0.1, freq: 1e9 },
-  isrc: { dc: 10e-6 }, gnd: {}, vdd: { name: "VDD", voltage: 1.8 }, label: { name: "net" }, probe: {},
+  isrc: { dc: 10e-6 }, gnd: {}, vdd: { name: "VDD", voltage: 1.8 }, label: { name: "net" }, probe: {}, ic: { voltage: 0 },
 };
 const MAX_PROBES = 4; // one validated chart colour each (--series-1..4)
 
@@ -63,7 +63,73 @@ const pulseIn = (x: number, y: number, name: string): Schematic => ({
 });
 const merge = (...s: Schematic[]): Schematic => ({ parts: s.flatMap((x) => x.parts), wires: s.flatMap((x) => x.wires) });
 
+/** A part with a net label on every pin: GND puts a ground symbol there; any other name (VDD too) is a label. Labels
+ * point away from the part: gates left, drains and tops up, sources and bottoms down. */
+function labeled(id: string, type: PartType, x: number, y: number, nets: Record<string, string>, params: Record<string, number | string> = {}): Schematic {
+  const p: SPart = { id, type, x, y, rot: 0, params: { ...DEFAULTS[type], ...params } };
+  const parts: SPart[] = [p];
+  for (const pin of pinsOf(p)) {
+    const net = nets[pin.name];
+    if (!net) continue;
+    if (net === "GND") { parts.push({ id: `${id}_${pin.name}`, type: "gnd", x: pin.at[0], y: pin.at[1], rot: 0, params: {} }); continue; }
+    const r = pin.at[0] < x ? 2 : pin.at[1] < y ? 3 : pin.at[1] > y ? 1 : 0;
+    parts.push({ id: `${id}_${pin.name}`, type: "label", x: pin.at[0], y: pin.at[1], rot: r, params: { name: net } });
+  }
+  return { parts, wires: [] };
+}
+const at = (id: string, type: PartType, x: number, y: number, params: Record<string, number | string> = {}): SPart => ({ id, type, x, y, rot: 0, params: { ...DEFAULTS[type], ...params } });
+const pulse = (v1: number, v2: number, delay: number, width: number, period: number) => ({ kind: "pulse", v1, v2, delay, rise: 20e-12, fall: 20e-12, width, period });
+
+/** A 6T SRAM cell holding a 0, read through precharged bitlines: precharge off at 0.3 ns, word line on at 0.5 ns. */
+function sramRead(): Schematic {
+  return merge(
+    { parts: [at("VDD", "vdd", -30, -12, { name: "VDD", voltage: 1.8 }), at("Iq", "ic", 1, 2, { voltage: 0 }),
+      at("Pbl", "probe", -22, 4), at("Pblb", "probe", 30, 4), at("Pq", "probe", 1, 6)], wires: [] },
+    labeled("PU1", "pmos", 0, 0, { g: "qb", d: "VDD", s: "q" }, { w: 0.42 }), labeled("PD1", "nmos", 0, 8, { g: "qb", d: "q", s: "GND" }, { w: 0.84 }),
+    labeled("PU2", "pmos", 8, 0, { g: "q", d: "VDD", s: "qb" }, { w: 0.42 }), labeled("PD2", "nmos", 8, 8, { g: "q", d: "qb", s: "GND" }, { w: 0.84 }),
+    labeled("AX1", "nmos", -8, 4, { g: "wl", d: "bl", s: "q" }, { w: 0.42 }), labeled("AX2", "nmos", 16, 4, { g: "wl", d: "blb", s: "qb" }, { w: 0.42 }),
+    labeled("PC1", "pmos", -14, -6, { g: "pre", d: "VDD", s: "bl" }, { w: 1 }), labeled("PC2", "pmos", 22, -6, { g: "pre", d: "VDD", s: "blb" }, { w: 1 }),
+    labeled("CBL", "cap", -22, 6, { a: "bl", b: "GND" }, { value: 20e-15 }), labeled("CBLB", "cap", 30, 6, { a: "blb", b: "GND" }, { value: 20e-15 }),
+    labeled("Vwl", "vsrc", -30, 0, { p: "wl", n: "GND" }, pulse(0, 1.8, 0.5e-9, 1e-9, 4e-9)),
+    labeled("Vpre", "vsrc", -30, 10, { p: "pre", n: "GND" }, pulse(0, 1.8, 0.3e-9, 3e-9, 6e-9)),
+  );
+}
+
+/** One compute-in-memory cell: input voltage → memory device (40 kΩ = 25 µS) → access transistor → bitline, read as a
+ * voltage across a 1 kΩ sense resistor (I·R). Sweep the input to see the multiplication, and the transistor bend it. */
+function oneTOneR(): Schematic {
+  return merge(
+    { parts: [at("WL", "vdd", 14, -8, { name: "WL", voltage: 1.8 }), at("Pbl", "probe", 13, 2), at("Pm", "probe", 13, -2)], wires: [] },
+    labeled("Vin", "vsrc", 0, 0, { p: "x", n: "GND" }, { kind: "dc", dc: 0.2 }),
+    labeled("Rdev", "res", 6, 0, { a: "x", b: "m" }, { value: 40e3 }),
+    labeled("AX", "nmos", 12, 0, { g: "WL", d: "m", s: "bl" }, { w: 0.42 }),
+    labeled("Rs", "res", 18, 6, { a: "bl", b: "GND" }, { value: 1e3 }),
+  );
+}
+
+/** The StrongARM latch comparator, the decision-maker of a SAR ADC: reset while the clock is low, decides when it rises. */
+function strongArm(): Schematic {
+  return merge(
+    { parts: [at("VDD", "vdd", -30, -14, { name: "VDD", voltage: 1.8 }), at("Pp", "probe", 7, -6), at("Pn", "probe", -5, -6)], wires: [] },
+    labeled("Mp1", "pmos", -6, -8, { g: "outp", d: "VDD", s: "outn" }), labeled("Mp2", "pmos", 6, -8, { g: "outn", d: "VDD", s: "outp" }),
+    labeled("Mn1", "nmos", -6, 0, { g: "outp", d: "outn", s: "x" }, { w: 1 }), labeled("Mn2", "nmos", 6, 0, { g: "outn", d: "outp", s: "y" }, { w: 1 }),
+    labeled("Mi1", "nmos", -6, 8, { g: "inp", d: "x", s: "tail" }, { w: 2 }), labeled("Mi2", "nmos", 6, 8, { g: "inn", d: "y", s: "tail" }, { w: 2 }),
+    labeled("Mt", "nmos", 0, 16, { g: "clk", d: "tail", s: "GND" }, { w: 4 }),
+    labeled("R1", "pmos", -16, -8, { g: "clk", d: "VDD", s: "outn" }), labeled("R2", "pmos", 16, -8, { g: "clk", d: "VDD", s: "outp" }),
+    labeled("R3", "pmos", -16, 2, { g: "clk", d: "VDD", s: "x" }), labeled("R4", "pmos", 16, 2, { g: "clk", d: "VDD", s: "y" }),
+    labeled("Vclk", "vsrc", -30, -2, { p: "clk", n: "GND" }, pulse(0, 1.8, 0.5e-9, 1e-9, 2e-9)),
+    labeled("Vinp", "vsrc", -30, 8, { p: "inp", n: "GND" }, { kind: "dc", dc: 0.905 }),
+    labeled("Vinn", "vsrc", -30, 18, { p: "inn", n: "GND" }, { kind: "dc", dc: 0.895 }),
+  );
+}
+
 export const TEMPLATES: { id: string; name: string; about: string; analysis: Record<string, unknown>; make: () => Schematic }[] = [
+  { id: "sram", name: "SRAM cell read", about: "A 6-transistor memory bit holding a 0, read through precharged bitlines: watch one bitline droop while the cell holds.",
+    analysis: { type: "tran", stop: 2e-9, step: 1e-12 }, make: sramRead },
+  { id: "1t1r", name: "1T1R compute cell", about: "One weight of a compute-in-memory array: the bitline current is input × conductance, bent a little by the access transistor.",
+    analysis: { type: "dc", source: "Vin", start: 0, stop: 0.5, step: 0.01 }, make: oneTOneR },
+  { id: "strongarm", name: "StrongARM comparator", about: "The comparator of a SAR ADC: 11 transistors decide which input is higher, 10 mV apart, in tens of picoseconds.",
+    analysis: { type: "tran", stop: 2e-9, step: 1e-12 }, make: strongArm },
   { id: "inverter", name: "Inverter", about: "Two transistors that flip a 0 into a 1: the building block of all digital logic.",
     analysis: { type: "tran", stop: 1e-9, step: 1e-12 }, make: () => merge(pulseIn(-8, 3, "in"), inverterAt(0, 0, "a", "in", "out", true)) },
   { id: "chain", name: "Inverter chain", about: "Three inverters in a row: watch the signal flip at every stage, each one a little later.",
@@ -119,6 +185,7 @@ function Symbol({ p }: { p: SPart }) {
     case "vdd": return (<g className="sx-sym"><line x1={0} y1={0} x2={0} y2={-0.6 * s} /><line x1={-0.6 * s} y1={-0.6 * s} x2={0.6 * s} y2={-0.6 * s} className="sx-thick" /></g>);
     case "label": return (<g className="sx-sym"><path d={`M0,0 l${0.3 * s},${-0.35 * s} h${1.6 * s} v${0.7 * s} h${-1.6 * s} z`} className="sx-label" /></g>);
     case "probe": return null;
+    case "ic": return (<g className="sx-sym"><line x1={0} y1={0} x2={0.6 * s} y2={-0.6 * s} /><rect x={0.6 * s} y={-1.1 * s} width={0.9 * s} height={0.6 * s} rx={2} className="sx-hollow" /></g>);
   }
 }
 
@@ -129,20 +196,32 @@ function SymbolText({ p, value }: { p: SPart; value?: string }) {
   const q = p.params;
   const txt = p.type === "nmos" || p.type === "pmos" ? `${q.w}/${q.l}` : p.type === "res" ? `${si(Number(q.value), "Ω", 3)}` : p.type === "cap" ? si(Number(q.value), "F", 3)
     : p.type === "vsrc" ? (q.kind === "dc" ? `${q.dc} V` : q.kind === "pulse" ? `${q.v1}→${q.v2} V` : `${q.offset}±${q.amplitude} V`)
-    : p.type === "isrc" ? si(Number(q.dc), "A", 3) : p.type === "vdd" ? `${q.name} ${q.voltage} V` : p.type === "label" ? String(q.name) : "";
-  const off: Pt = p.type === "vdd" ? [0, -1.1] : p.type === "label" ? (p.rot % 2 ? [0.5, -0.9] : [0.4, -0.55]) : p.type === "gnd" ? [0.9, 0.8] : [1.4, 0.25];
+    : p.type === "isrc" ? si(Number(q.dc), "A", 3) : p.type === "vdd" ? `${q.name} ${q.voltage} V` : p.type === "label" ? String(q.name)
+    : p.type === "ic" ? `start ${q.voltage} V` : "";
+  const off: Pt = p.type === "vdd" ? [0, -1.1] : p.type === "label" ? [0.4, -0.55] : p.type === "gnd" ? [0.9, 0.8] : p.type === "ic" ? [1.6, -0.65] : [1.4, 0.25];
   return (<>
     {txt && <text x={x + off[0] * s} y={y + off[1] * s} className="sx-txt" textAnchor={p.type === "vdd" ? "middle" : "start"}>{p.type === "label" ? "" : txt}</text>}
-    {p.type === "label" && (() => { const [dx, dy] = rot([0.45, 0.2], p.rot); return <text x={x + dx * s} y={y + dy * s} className="sx-txt sx-net">{String(q.name)}</text>; })()}
+    {p.type === "label" && (() => {
+      // The name sits inside the flag, whichever way it points.
+      const r = ((p.rot % 4) + 4) % 4;
+      const [dx, dy, anchor]: [number, number, "start" | "end" | "middle"] = r === 0 ? [0.45, 0.2, "start"] : r === 2 ? [-0.45, 0.2, "end"] : r === 1 ? [0.35, 1.2, "start"] : [0.35, -1.0, "start"];
+      return <text x={x + dx * s} y={y + dy * s} className="sx-txt sx-net" textAnchor={anchor}>{String(q.name)}</text>;
+    })()}
     {value && <text x={x + 0.5 * s} y={y - 0.6 * s} className="sx-value">{value}</text>}
   </>);
 }
 
 // ---------- The editor ----------
 
-export default function SchematicEditor({ pro, initial }: { pro: boolean; initial?: string }) {
+export default function SchematicEditor({ pro, initial, value, onChange }: {
+  pro: boolean; initial?: string;
+  /** A saved schematic to open (a canvas part's own); changes are reported through onChange. */
+  value?: Schematic | null; onChange?: (s: Schematic) => void;
+}) {
   const tpl0 = TEMPLATES.find((t) => t.id === (initial ?? "inverter")) ?? TEMPLATES[0];
-  const [sch, setSch] = useState<Schematic>(() => tpl0.make());
+  const [sch, setSch] = useState<Schematic>(() => value ?? tpl0.make());
+  const first = useRef(true);
+  useEffect(() => { if (first.current) { first.current = false; return; } onChange?.(sch); }, [sch]); // eslint-disable-line react-hooks/exhaustive-deps
   const [view, setView] = useState({ x: 260, y: 200, k: 1 });
   const [tool, setTool] = useState<Tool>({ kind: "select" });
   const [sel, setSel] = useState<{ part?: string; wire?: string } | null>(null);
@@ -429,6 +508,7 @@ function PartFields({ p, set }: { p: SPart; set: (k: string, v: number | string)
     case "vdd": return <><label>Rail name<input className="field" value={String(q.name)} maxLength={16} onChange={(e) => set("name", e.target.value)} /></label>{num("voltage", "Voltage (V)")}</>;
     case "label": return <label>Net name (same name = same net)<input className="field" value={String(q.name)} maxLength={16} onChange={(e) => set("name", e.target.value)} /></label>;
     case "probe": return <p className="row-sub">Shows the voltage of the net it touches.</p>;
+    case "ic": return <>{num("voltage", "Starting voltage (V)")}<p className="row-sub">Where the net starts: a memory cell or latch otherwise balances in the middle.</p></>;
     case "gnd": return <p className="row-sub">0 V: the reference for every voltage.</p>;
     case "vsrc": return <>
       <label>Shape<select className="field select" value={String(q.kind)} onChange={(e) => set("kind", e.target.value)}>

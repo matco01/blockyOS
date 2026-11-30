@@ -13,11 +13,12 @@ import { si } from "./ArchLevel";
 import CircuitLevel from "./CircuitLevel";
 import LogicLevel from "./LogicLevel";
 import RtlLevel from "./RtlLevel";
-import SchematicEditor from "./SchematicEditor";
+import SchematicEditor, { Schematic } from "./SchematicEditor";
 import SiliconLevel from "./SiliconLevel";
 import "./hwproject.css";
 
 const W = 230;          // block width (world units)
+const STUB = 18;        // pin length outside the package; wires end at the pin's tip
 const HEAD = 36;        // header height
 const ROW = 24;         // one port row
 type View = { x: number; y: number; k: number };
@@ -89,9 +90,10 @@ export default function HardwareCanvas({ pid, designs, pro, onSaved }: { pid: nu
   const [presets, setPresets] = useState<ArchPresets | null>(null);
   const [local, setLocal] = useState<{ file: string; name?: string }[]>([]);
   const [dive, setDive] = useState<string | null>(null);
-  const [arrayView, setArrayView] = useState<"cells" | "crossbar">("cells");
+  const [arrayView, setArrayView] = useState<"schematic" | "cells" | "crossbar">("schematic");
   const [computeView, setComputeView] = useState<"synth" | "gates">("synth");
-  const [memView, setMemView] = useState<"study" | "draw">("study");
+  const [memView, setMemView] = useState<"schematic" | "study">("schematic");
+  const [adcView, setAdcView] = useState<"schematic" | "study">("schematic");
   const [saveForm, setSaveForm] = useState<{ name: string; note: string; parent: number | null } | null>(null);
   const [msg, setMsg] = useState("");
   const [pending, setPending] = useState<{ from: { block: string; port: string }; x: number; y: number } | null>(null);
@@ -119,6 +121,7 @@ export default function HardwareCanvas({ pid, designs, pro, onSaved }: { pid: nu
   }, [g, ctx, batch, pid]);
 
   const byId = useMemo(() => Object.fromEntries((g?.blocks ?? []).map((b) => [b.id, b])), [g]);
+  const refdes = useMemo(() => Object.fromEntries((g?.blocks ?? []).filter((b) => b.type !== "note").map((b, i) => [b.id, `U${i + 1}`])), [g]);
   const issuesOf = (id: string) => ev?.issues.filter((i) => i.block === id) ?? [];
   const update = (id: string, patch: Partial<CanvasBlock>) => setG((x) => x && { ...x, blocks: x.blocks.map((b) => (b.id === id ? { ...b, ...patch } : b)) });
   const setParam = (id: string, key: string, value: unknown) => setG((x) => x && { ...x, blocks: x.blocks.map((b) => (b.id === id ? { ...b, params: { ...P(b), [key]: value } } : b)) });
@@ -233,27 +236,28 @@ export default function HardwareCanvas({ pid, designs, pro, onSaved }: { pid: nu
         <nav className="hc-crumbs" aria-label="Level">
           <button className="btn ghost" onClick={() => setDive(null)}><ArrowLeft /> Chip</button>
           <ChevronRight aria-hidden /><b>{diveBlock.label || TYPES[diveBlock.type].name}</b>
-          <ChevronRight aria-hidden /><span>{diveBlock.type === "memory" ? "Cells (transistors, sky130)" : diveBlock.type === "array" ? "Cells and circuit (ngspice)" : diveBlock.type === "adc" ? "SAR converter (transistors, sky130)" : "Logic on sky130 cells"}</span>
+          <ChevronRight aria-hidden /><span>{diveBlock.type === "memory" ? "Its cell, transistor by transistor (sky130)" : diveBlock.type === "array" ? "Its cell and circuit (sky130)" : diveBlock.type === "adc" ? "Its comparator, transistor by transistor (sky130)" : "Logic on sky130 cells"}</span>
         </nav>
         {diveBlock.type === "memory" && (
           <>
             <div className="seg" role="tablist">
+              <button role="tab" aria-selected={memView === "schematic"} className={memView === "schematic" ? "on" : ""} onClick={() => setMemView("schematic")}>Its schematic (edit it)</button>
               <button role="tab" aria-selected={memView === "study"} className={memView === "study" ? "on" : ""} onClick={() => setMemView("study")}>SRAM column study</button>
-              <button role="tab" aria-selected={memView === "draw"} className={memView === "draw" ? "on" : ""} onClick={() => setMemView("draw")}>Draw your own circuit</button>
             </div>
-            {memView === "study"
-              ? <SiliconLevel pro={pro} circuits={["sram", "inverter"]} target={diveBlock.label} onApply={(x) => setParams(diveBlock.id, x)} />
-              : <SchematicEditor pro={pro} />}
+            {memView === "schematic"
+              ? <PartSchematic pro={pro} block={diveBlock} initial="sram" save={(s) => setParams(diveBlock.id, { schematic: s })} />
+              : <SiliconLevel pro={pro} circuits={["sram", "inverter"]} target={diveBlock.label} onApply={(x) => setParams(diveBlock.id, x)} />}
           </>
         )}
         {diveBlock.type === "array" && (
           <>
             <div className="seg" role="tablist">
-              <button role="tab" aria-selected={arrayView === "cells"} className={arrayView === "cells" ? "on" : ""} onClick={() => setArrayView("cells")}>Cells with transistors (sky130)</button>
+              <button role="tab" aria-selected={arrayView === "schematic"} className={arrayView === "schematic" ? "on" : ""} onClick={() => setArrayView("schematic")}>Its schematic (edit it)</button>
+              <button role="tab" aria-selected={arrayView === "cells"} className={arrayView === "cells" ? "on" : ""} onClick={() => setArrayView("cells")}>1T1R column study</button>
               <button role="tab" aria-selected={arrayView === "crossbar"} className={arrayView === "crossbar" ? "on" : ""} onClick={() => setArrayView("crossbar")}>Crossbar with device physics</button>
             </div>
-            {arrayView === "cells"
-              ? <SiliconLevel pro={pro} circuits={["1t1r"]} target={diveBlock.label} onApply={(x) => setParams(diveBlock.id, x)} />
+            {arrayView === "schematic" ? <PartSchematic pro={pro} block={diveBlock} initial="1t1r" save={(s) => setParams(diveBlock.id, { schematic: s })} />
+              : arrayView === "cells" ? <SiliconLevel pro={pro} circuits={["1t1r"]} target={diveBlock.label} onApply={(x) => setParams(diveBlock.id, x)} />
               : <div className="cs"><CircuitLevel lesson={null} pro={pro} /></div>}
           </>
         )}
@@ -268,7 +272,17 @@ export default function HardwareCanvas({ pid, designs, pro, onSaved }: { pid: nu
               : <div className="cs"><LogicLevel lesson={null} pro={pro} /></div>}
           </>
         )}
-        {diveBlock.type === "adc" && <SiliconLevel pro={pro} circuits={["sar"]} target={diveBlock.label} onApply={(x) => setParams(diveBlock.id, x)} />}
+        {diveBlock.type === "adc" && (
+          <>
+            <div className="seg" role="tablist">
+              <button role="tab" aria-selected={adcView === "schematic"} className={adcView === "schematic" ? "on" : ""} onClick={() => setAdcView("schematic")}>Its comparator (edit it)</button>
+              <button role="tab" aria-selected={adcView === "study"} className={adcView === "study" ? "on" : ""} onClick={() => setAdcView("study")}>Whole SAR ADC study</button>
+            </div>
+            {adcView === "schematic"
+              ? <PartSchematic pro={pro} block={diveBlock} initial="strongarm" save={(s) => setParams(diveBlock.id, { schematic: s })} />
+              : <SiliconLevel pro={pro} circuits={["sar"]} target={diveBlock.label} onApply={(x) => setParams(diveBlock.id, x)} />}
+          </>
+        )}
       </div>
     );
   }
@@ -311,11 +325,11 @@ export default function HardwareCanvas({ pid, designs, pro, onSaved }: { pid: nu
               {g.wires.map((w) => <Wire key={w.id} w={w} byId={byId} selected={sel?.wire === w.id} onSelect={() => setSel({ wire: w.id })} />)}
               {pending && byId[pending.from.block] && (() => {
                 const b = byId[pending.from.block], i = TYPES[b.type].outs.findIndex(([k]) => k === pending.from.port);
-                return <path d={curve(b.x + W, b.y + portY(i), pending.x, pending.y)} className="hc-wire pending" />;
+                return <path d={route(b.x + W + STUB, b.y + portY(i), pending.x, pending.y)} className="hc-wire pending" />;
               })()}
             </svg>
             {g.blocks.map((b) => (
-              <BlockView key={b.id} b={b} selected={sel?.block === b.id} stats={ev?.blocks[b.id]} issues={issuesOf(b.id)} summary={summary(b, presets?.models)}
+              <BlockView key={b.id} b={b} refdes={refdes[b.id]} selected={sel?.block === b.id} stats={ev?.blocks[b.id]} issues={issuesOf(b.id)} summary={summary(b, presets?.models)}
                 onDown={(e) => startBlockDrag(e, b)} onDive={() => ["memory", "array", "compute", "adc"].includes(b.type) && setDive(b.id)}
                 onNote={(text) => setParam(b.id, "text", text)}
                 onPortDown={(port, e) => { e.stopPropagation(); const w = toWorld(e.clientX, e.clientY); setPending({ from: { block: b.id, port }, x: w.x, y: w.y }); box.current?.setPointerCapture(e.pointerId); }} />
@@ -396,16 +410,23 @@ export default function HardwareCanvas({ pid, designs, pro, onSaved }: { pid: nu
   );
 }
 
-const curve = (x1: number, y1: number, x2: number, y2: number) => {
-  const dx = Math.max(60, Math.abs(x2 - x1) / 2);
-  return `M${x1},${y1} C${x1 + dx},${y1} ${x2 - dx},${y2} ${x2},${y2}`;
+/** A right-angled schematic wire: out of the pin, across, in. When the target is behind the source, it goes around. */
+const route = (x1: number, y1: number, x2: number, y2: number, lane = 0) => {
+  if (x2 >= x1 + 24) {
+    // Each output pin's wires turn on their own vertical lane, so wires from different pins never look joined.
+    const mid = Math.round((x1 + x2) / 2) + lane * 12;
+    return `M${x1},${y1} H${mid} V${y2} H${x2}`;
+  }
+  const midY = Math.round((y1 + y2) / 2);
+  return `M${x1},${y1} H${x1 + 20} V${midY} H${x2 - 20} V${y2} H${x2}`;
 };
 
 function Wire({ w, byId, selected, onSelect }: { w: CanvasWire; byId: Record<string, CanvasBlock>; selected: boolean; onSelect: () => void }) {
   const a = byId[w.from.block], b = byId[w.to.block];
   if (!a || !b) return null;
   const i = TYPES[a.type].outs.findIndex(([k]) => k === w.from.port), j = TYPES[b.type].ins.findIndex(([k]) => k === w.to.port);
-  const d = curve(a.x + W, a.y + portY(Math.max(0, i)), b.x, b.y + portY(Math.max(0, j)));
+  const lanes = TYPES[a.type].outs.length;
+  const d = route(a.x + W + STUB, a.y + portY(Math.max(0, i)), b.x - STUB, b.y + portY(Math.max(0, j)), Math.max(0, i) - (lanes - 1) / 2);
   return (
     <g>
       <path d={d} className="hc-wire-hit" onPointerDown={(e) => { e.stopPropagation(); onSelect(); }} />
@@ -414,8 +435,8 @@ function Wire({ w, byId, selected, onSelect }: { w: CanvasWire; byId: Record<str
   );
 }
 
-function BlockView({ b, selected, stats, issues, summary, onDown, onDive, onPortDown, onNote }: {
-  b: CanvasBlock; selected: boolean; stats?: CanvasEval["blocks"][string]; issues: { level: string; message: string }[]; summary: string;
+function BlockView({ b, refdes, selected, stats, issues, summary, onDown, onDive, onPortDown, onNote }: {
+  b: CanvasBlock; refdes?: string; selected: boolean; stats?: CanvasEval["blocks"][string]; issues: { level: string; message: string }[]; summary: string;
   onDown: (e: React.PointerEvent) => void; onDive: () => void; onPortDown: (port: string, e: React.PointerEvent) => void; onNote: (t: string) => void;
 }) {
   const T = TYPES[b.type];
@@ -425,30 +446,41 @@ function BlockView({ b, selected, stats, issues, summary, onDown, onDive, onPort
     </div>
   );
   const err = issues.some((i) => i.level === "error");
+  // An IC: the reference above, the value (what it is) inside, numbered pins on the package edges, results as notes.
   return (
-    <div className={`hc-block t-${b.type} ${selected ? "sel" : ""} ${stats?.bottleneck ? "hot" : ""} ${err ? "bad" : ""}`}
+    <div className={`hc-block ic t-${b.type} ${selected ? "sel" : ""} ${stats?.bottleneck ? "hot" : ""} ${err ? "bad" : ""}`}
       style={{ left: b.x, top: b.y, width: W, minHeight: blockH(b) }} onPointerDown={onDown} onDoubleClick={onDive}>
-      <header style={{ height: HEAD }}><T.icon /><b>{b.label || T.name}</b>{stats?.bottleneck && <span className="hc-tag">bottleneck</span>}</header>
+      <div className="ic-ref">{refdes}</div>
+      <header style={{ height: HEAD }}><b>{b.label || T.name}</b><span className="ic-kind">{T.name}</span></header>
       <div className="hc-ports" style={{ height: rows(b) * ROW + 8 }}>
         {T.ins.map(([k, label], i) => (
-          <div key={k} className="hc-port in" style={{ top: portY(i) - HEAD - ROW / 2 }} data-in={k} data-block={b.id}><i />{label}</div>
+          <div key={k} className="hc-port in" style={{ top: portY(i) - HEAD - ROW / 2 }} data-in={k} data-block={b.id}>
+            <i /><em className="ic-stub" /><small className="ic-num">{i + 1}</small><span className="ic-pin">{label}</span></div>
         ))}
         {T.outs.map(([k, label], i) => (
-          <div key={k} className={`hc-port out ${k}`} style={{ top: portY(i) - HEAD - ROW / 2 }} onPointerDown={(e) => onPortDown(k, e)}>{label}<i /></div>
+          <div key={k} className={`hc-port out ${k}`} style={{ top: portY(i) - HEAD - ROW / 2 }} onPointerDown={(e) => onPortDown(k, e)}>
+            <span className="ic-pin">{label}</span><small className="ic-num">{T.ins.length + i + 1}</small><em className="ic-stub" /><i /></div>
         ))}
       </div>
       <div className="hc-sum">{summary}</div>
-      {stats && (stats.busy != null || stats.energy_j != null || stats.conversions != null) && (
-        <div className="hc-stats">
-          {stats.busy != null && <span className="hc-busy" title="Share of the time per token this block is working"><i style={{ width: `${Math.min(100, stats.busy * 100)}%` }} />{Math.round(stats.busy * 100)}% busy</span>}
-          {stats.energy_j != null && stats.energy_j > 0 && <span>{si(stats.energy_j, "J")}/tok</span>}
-          {stats.fill != null && stats.fill > 0 && <span className={stats.fill > 1 ? "over" : ""}>{stats.fill > 1 ? `needs ${stats.fill >= 10 ? Math.round(stats.fill) : stats.fill.toFixed(1)}×` : `${Math.round(stats.fill * 100)}% full`}</span>}
-          {stats.conversions != null && <span>{si(stats.conversions)} conversions/tok</span>}
+      {(stats || issues.length > 0) && (
+        <div className="ic-notes">
+          {stats?.bottleneck && <span className="ic-hot">◀ bottleneck</span>}
+          {stats?.busy != null && <span>{Math.round(stats.busy * 100)}% busy</span>}
+          {stats?.energy_j != null && stats.energy_j > 0 && <span>{si(stats.energy_j, "J")}/token</span>}
+          {stats?.fill != null && stats.fill > 0 && <span className={stats.fill > 1 ? "over" : ""}>{stats.fill > 1 ? `needs ${stats.fill >= 10 ? Math.round(stats.fill) : stats.fill.toFixed(1)}× more` : `${Math.round(stats.fill * 100)}% full`}</span>}
+          {stats?.conversions != null && <span>{si(stats.conversions)} conversions/token</span>}
+          {issues.length > 0 && <span className="ic-issue" title={issues.map((i) => i.message).join("\n")}>⚠ {issues[0].message}</span>}
         </div>
       )}
-      {issues.length > 0 && <div className="hc-issue" title={issues.map((i) => i.message).join("\n")}>{issues[0].message}</div>}
     </div>
   );
+}
+
+/** A canvas part's own schematic: its saved drawing, or the template it starts from; every edit is saved with the canvas. */
+function PartSchematic({ pro, block, initial, save }: { pro: boolean; block: CanvasBlock; initial: string; save: (s: Schematic) => void }) {
+  const saved = (block.params?.schematic ?? null) as Schematic | null;
+  return <SchematicEditor pro={pro} initial={initial} value={saved} onChange={save} />;
 }
 
 
