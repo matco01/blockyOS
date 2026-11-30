@@ -7,6 +7,11 @@ with each release. Results are only comparable within one protocol version.
 ## [Unreleased]
 
 ### Added
+- **Research studies.** A hardware project's Studies tab: a question and hypothesis, any Chip Studio simulator (a
+  part's schematic too), one setting varied and an optional series to compare, metrics per Monte Carlo chip, every
+  point with a 95 % confidence interval, series compared by Welch's interval ("clear" or "within the noise"),
+  published references with their sources on the charts, a conclusion, and exports (CSV, SVG figures, a generated
+  methods paragraph). API `/api/hwprojects/{id}/studies`.
 - **The chip as a schematic.** Canvas blocks are drawn as ICs (reference designators, numbered pins, package
   outlines) with right-angled wires and results as annotations. A memory, array or ADC block opens its own editable
   transistor schematic (6T SRAM cell read, 1T1R compute cell, StrongARM comparator), saved with the design. The

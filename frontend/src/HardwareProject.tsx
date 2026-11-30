@@ -7,12 +7,13 @@ import { ArrowLeft, BookOpen, Cpu, ExternalLink, GitBranch, Pencil, Plus, Trash2
 import { api, ArchCase, ArchDesign, ArchMemory, ArchPresets, HwCompare, HwDesign, HwPaper, HwRun, Project } from "./api";
 import ArchLevel, { ChipChoice, si } from "./ArchLevel";
 import HardwareCanvas from "./HardwareCanvas";
+import StudiesTab from "./StudiesTab";
 import { Tabs, useMode } from "./ui";
 import "./chipstudio.css";
 import "./hwproject.css";
 
-type Tab = "canvas" | "overview" | "designs" | "simulate" | "compare" | "papers";
-const TABS: Tab[] = ["canvas", "overview", "designs", "simulate", "compare", "papers"];
+type Tab = "canvas" | "studies" | "overview" | "designs" | "simulate" | "compare" | "papers";
+const TABS: Tab[] = ["canvas", "studies", "overview", "designs", "simulate", "compare", "papers"];
 const PLACEMENT: Record<string, string> = { streamed: "Weights streamed from memory", resident: "Weights held on chip", in_memory: "Weights in memory arrays (never move)" };
 
 export default function HardwareProject({ project, back, reload }: { project: Project; back: () => void; reload: () => void }) {
@@ -65,6 +66,7 @@ export default function HardwareProject({ project, back, reload }: { project: Pr
 
       <Tabs value={tab} onChange={setTab} tabs={[
         { id: "canvas", label: "Canvas" },
+        { id: "studies", label: "Studies" },
         { id: "overview", label: "Overview" },
         { id: "designs", label: "Designs", badge: hw?.designs.length || null },
         { id: "simulate", label: "Simulate", badge: hw?.runs.length || null },
@@ -74,6 +76,7 @@ export default function HardwareProject({ project, back, reload }: { project: Pr
       {err && <p className="error" role="alert">{err}</p>}
       {!hw && !err && <p role="status">Loading…</p>}
 
+      {hw && tab === "studies" && <div className="hwp-studies"><StudiesTab pid={project.id} pro={pro} /></div>}
       {hw && tab === "canvas" && <HardwareCanvas pid={project.id} designs={hw.designs} pro={pro} onSaved={load} />}
       {hw && tab === "overview" && <Overview hw={hw} go={setTab} />}
       {hw && tab === "designs" && <Designs pid={project.id} designs={hw.designs} pro={pro} reload={load} />}

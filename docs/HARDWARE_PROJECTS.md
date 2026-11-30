@@ -87,6 +87,37 @@ In Chip Studio (Transistors → Draw a circuit) and in a hardware project's canv
   mirror. Tests: the drawn inverter inverts, the RC reaches
   1 − 1/e at one time constant, T junctions and labels connect.
 
+## Research studies (built: the research loop, first part)
+
+`backend/app/studies.py`, `frontend/src/StudiesTab.tsx`, API `/api/hwprojects/{id}/studies`; a hardware project's
+*Studies* tab.
+
+- **A study** is a question, a hypothesis, an experiment, one setting varied (1–40 values) and optionally a second one
+  as series (1–4 values, the first is the baseline), 1–6 metrics, and chips per point. The whole spec is stored (a
+  schematic is copied into it), so a study re-runs exactly.
+- **Experiments:** a circuit schematic (a project part's own, or a template), the SRAM, 1T1R and SAR ADC studies, the
+  architecture level, synthesis. Schematic settings: temperature, corner, or any part's value (`part:<id>.<param>`:
+  a transistor's width or length, a resistor, a capacitor, a source, a rail). Schematic metrics per chip: a probe's
+  final, highest, lowest or mean voltage, its voltage at a time, the time it crosses a level after a given moment (a
+  delay), the energy from the supplies, or an operating-point voltage. Other kinds: the simulator's own results.
+- **Statistics:** each point is the mean over chips with a 95 % confidence interval (Student's t); each series is
+  compared with the baseline at the same setting by Welch's interval, the difference called *clear* when its
+  interval excludes zero. Deterministic simulators (one value per point) are marked as having no interval.
+- **References:** published or measured values with a required source, drawn on the charts and exported. Blocky ships
+  none of its own: no invented reference numbers.
+- **Exports:** CSV (every point and reference), each chart as an SVG figure, and a methods paragraph generated from
+  the spec (tools and versions, process kit, corner, temperature, chips and seeds, the statistics, what isn't
+  modelled).
+- Runs in a background thread, one simulator call per point, saved as it finishes; interrupted runs become errors.
+- Tests: statistics against known values, validation, an architecture study end to end, and a schematic study where
+  doubling an RC's resistor doubles the measured time constant (100 → 200 ps).
+- First real study (8 chips per point, sky130): the 6T cell's read delay rises 15 % from 27 to 125 °C at the typical
+  corner (24.8 ± 0.4 → 28.7 ± 0.8 ps) and 20 % at the slow corner, which adds 8–11 ps at every temperature (clear);
+  the slow corner disturbs the stored 0 slightly less (clear at three of four temperatures).
+
+Still to do in the research loop: references validated against published silicon (a curated set with citations),
+the hardware lab's model runs as a study kind, KiCad import and export.
+
 ## A real model on the drawn chip (built)
 
 *Run a real model on this chip* (canvas side panel, `POST /api/hwprojects/{id}/canvas/run-model`) turns the drawing
