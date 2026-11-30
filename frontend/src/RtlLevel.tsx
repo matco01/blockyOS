@@ -7,8 +7,9 @@ import { useEffect, useState } from "react";
 import { Check, Cpu, Loader2, Play, X } from "lucide-react";
 import { api } from "./api";
 import { si } from "./ArchLevel";
+import ImprintLevel from "./ImprintLevel";
 
-type Kind = "multiplier" | "mac" | "dot_programmable" | "compare" | "custom";
+type Kind = "multiplier" | "mac" | "dot_programmable" | "compare" | "imprint" | "custom";
 type Synth = {
   cells: number; flops: number; by_type: Record<string, number>; area_um2: number | null; critical_path_s: number | null; fmax_hz: number | null;
   check: { ok: boolean | null; vectors?: number; errors?: number; method?: string; note?: string } | null;
@@ -16,11 +17,12 @@ type Synth = {
   netlist: string | null; library: string;
 };
 type Compare = { programmable: Synth; built_in: Synth; area_ratio: number | null; cells_ratio: number | null; delay_ratio: number | null; weights: number[] };
-const NAMES: Record<Kind, string> = { multiplier: "Multiplier", mac: "MAC unit", dot_programmable: "Dot product", compare: "Model in silicon", custom: "Your Verilog" };
+const NAMES: Record<Kind, string> = { multiplier: "Multiplier", mac: "MAC unit", dot_programmable: "Dot product", compare: "Weights built in", imprint: "Imprint a whole model", custom: "Your Verilog" };
 const ABOUT: Record<Kind, string> = {
   multiplier: "Two numbers in, their product out: the basic building block of every AI chip.",
   mac: "Multiply-accumulate: multiplies two numbers and adds the result to a running total every clock. A matrix multiply is many of these.",
   dot_programmable: "A weighted sum of several inputs with the weights as inputs too: one output of a neural network layer, on hardware that can load any weights.",
+  imprint: "A whole neural network built into the logic, run on real test images.",
   compare: "The same weighted sum twice: once with weights loaded at run time, once with the weights built into the logic itself. Synthesis folds each constant weight into the gates: zeros vanish, powers of two become wiring.",
   custom: "Paste any synthesizable Verilog and name its top module.",
 };
@@ -55,6 +57,12 @@ export default function RtlLevel({ pro, onApply, target }: {
     setBusy(false);
   };
 
+  const tabs = (
+    <div className="seg" role="tablist">
+      {(Object.keys(NAMES) as Kind[]).map((k) => <button key={k} role="tab" aria-selected={kind === k} className={kind === k ? "on" : ""} onClick={() => { setKind(k); setRes(null); setCmp(null); }}>{NAMES[k]}</button>)}
+    </div>
+  );
+  if (kind === "imprint") return <div className="si">{tabs}<ImprintLevel /></div>;
   if (status && !status.ready) return (
     <section className="cs-chip"><h3 className="arch-h">Synthesis needs Yosys and the sky130 standard cells</h3>
       <p className="row-sub">{status.install ?? "sudo apt install yosys iverilog"}</p></section>

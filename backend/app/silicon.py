@@ -63,7 +63,7 @@ def core_library(corner: str) -> Path:
     ng = _ngspice_dir()
     if not (ng / "all.spice").is_file():
         raise RuntimeError(f"The sky130 process kit isn't installed. Install it with: {PDK_INSTALL}")
-    out_path = config.DATA_DIR / "silicon" / f"sky130_core_{corner}.spice"
+    out_path = config.DATA_DIR / "silicon" / f"sky130_core_{corner}_v2.spice"  # v2: with the lvt and hvt transistors
     src = ng / "corners" / f"{corner}.spice"
     if out_path.is_file() and out_path.stat().st_mtime >= src.stat().st_mtime:
         return out_path
@@ -73,7 +73,8 @@ def core_library(corner: str) -> Path:
     lines.append(".param mc_mm_switch={mc_mm} mc_pr_switch=0")
     for ln in src.read_text().splitlines():
         m = re.match(r'\s*\.include\s+"([^"]+)"', ln)
-        if m and (re.search(r"__(n|p)fet_01v8__", m.group(1)) or m.group(1).endswith("nonfet.spice")):
+        # The core 1.8 V transistors and their low- and high-threshold variants (the standard cells use high-Vt PMOS).
+        if m and (re.search(r"__(n|p)fet_01v8(_lvt|_hvt)?__", m.group(1)) or m.group(1).endswith("nonfet.spice")):
             lines.append(f'.include "{(ng / "corners" / m.group(1)).resolve()}"')
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text("\n".join(lines) + "\n")

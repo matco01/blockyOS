@@ -15,7 +15,7 @@ REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 echo "==> PyTorch (CUDA 12.6 wheels)"
 "$VENV/bin/pip" install -q torch --index-url https://download.pytorch.org/whl/cu126
 echo "==> transformers, peft, datasets, lm-eval, gguf tools"
-"$VENV/bin/pip" install -q transformers peft accelerate datasets safetensors sentencepiece "lm-eval[api]" gguf numpy bitsandbytes
+"$VENV/bin/pip" install -q transformers peft accelerate datasets safetensors sentencepiece "lm-eval[api]" gguf numpy bitsandbytes scikit-learn
 # Fast kernels for linear-attention models (e.g. Qwen3.5); without them transformers falls back to slow reference code,
 # which would distort per-layer timing.
 "$VENV/bin/pip" install -q flash-linear-attention || echo "    flash-linear-attention not installed (optional)"

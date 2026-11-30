@@ -115,8 +115,25 @@ In Chip Studio (Transistors → Draw a circuit) and in a hardware project's canv
   corner (24.8 ± 0.4 → 28.7 ± 0.8 ps) and 20 % at the slow corner, which adds 8–11 ps at every temperature (clear);
   the slow corner disturbs the stored 0 slightly less (clear at three of four temperatures).
 
-Still to do in the research loop: references validated against published silicon (a curated set with citations),
-the hardware lab's model runs as a study kind, KiCad import and export.
+**Model runs as a study kind (built):** `kind: model` runs the hardware lab at every point (a real checkpoint through
+a simulated chip, against the exact model on WikiText-2), started on the server's event loop from the study thread and
+waited for. Settings: `chip.<setting>` (ADC and DAC bits, time after programming, tile rows, conductance, programming
+and read noise σ, the 1T1R column gain error and spread) or `preset`; metrics: KL divergence, same top token,
+perplexity, matrix output error, each with the hardware lab's own 95 % interval over its manufactured chips.
+
+**Validation against the foundry (built):** `backend/app/hwvalidate.py`, Chip Studio → Transistors → *How accurate is
+this?*, `GET/POST /api/silicon/validation`. The sky130_fd_sc_hd liberty (typical, 25 °C, 1.8 V) gives every cell's
+delay for 7 × 7 input slews (20-80 %) and loads; the same cells, from the foundry's own transistor netlists, are
+simulated in Blocky's setup at five points each (inv_1, inv_4, nand2_1, nor2_1, rise and fall: 40 points) with the
+same thresholds. Result on this machine: as shipped (no junction capacitance in the netlists) the simulation is 13 %
+fast on average, 17 % mean absolute gap, 62 % worst (light loads, slow inputs); with the junction estimate Blocky uses
+for its own transistors, **4 % fast on average, 12 % mean absolute gap, 36 % worst**. What's left is systematic
+(falling edges 10-15 % fast, rising about 10 % slow): parasitics from layout that the foundry characterized and these
+netlists don't contain. Both sides come from the same device models, so this checks the setup, not silicon. The
+trimmed model library now includes the low- and high-threshold transistors the standard cells use.
+
+Still to do in the research loop: references from measured silicon (a curated set with citations), KiCad import and
+export.
 
 ## A real model on the drawn chip (built)
 
@@ -394,13 +411,34 @@ traffic from stage 1, and its arithmetic in the hardware lab, with every number 
 
 ---
 
-## Stage 6: model in silicon (outline)
+## Stage 6: model in silicon (first part built)
 
 A model whose weights never change can be built *into* the chip instead of loaded into it: multipliers by a constant
 (synthesis folds each weight into the logic, so zero weights cost nothing and powers of two become wires), a mask ROM,
-or analog arrays with fixed conductances. For a small model (MNIST MLP first, then a tiny language model's layers):
-area, energy per inference and accuracy versus the same model on a programmable chip, through the existing levels. The
-trade-off reported: what is saved, and that the chip can never be updated.
+or analog arrays with fixed conductances.
+
+**Built: a whole network imprinted into logic** (`backend/app/imprint.py`, `torch_tools/imprint_train.py`,
+`frontend/src/ImprintLevel.tsx`, API `/api/imprint`; Chip Studio → Synthesis → *Imprint a whole model*):
+
+1. A digit classifier (64 pixels → H hidden, ReLU → 10 classes) trained on scikit-learn's handwritten digits (1,797
+   images of 8 × 8; 80 % train, 20 % test, fixed seed). Inputs scaled to 0..1 for training, then folded into the
+   weights; then quantization-aware fine-tuning through exactly the chip's integer arithmetic (straight-through
+   rounding): wb-bit weights with one scale per layer, biases on the accumulator scale, ReLU, a right shift and an
+   ab-bit clip, the largest output (ties to the lowest class).
+2. Two chips from the same integers: **imprinted** (every weight a constant, zero weights left out) and
+   **programmable** (every weight in a flip-flop, loaded one per clock through a shift chain; biases constant in both).
+3. Both synthesized onto sky130_fd_sc_hd with Yosys.
+4. The imprinted chip's synthesized gates (the library's own cell models, Icarus Verilog) run on every test image.
+
+First result (H = 16, 4-bit weights and activations, seed 0): float 97.8 %, integer 95.8 %; **the imprinted chip's
+gates read 95.8 % of the 359 test digits, the same answer as the integer network on every image**. 511 of the 1,184
+weights are zero and cost nothing. Imprinted: 25,341 cells, 0.123 mm², 15.1 ns critical path (about 66 million digits
+per second). Programmable: 236,990 cells (4,736 flip-flops), 1.19 mm², 18.3 ns. **Imprinting: 10 % of the area and
+18 % faster**, for a chip that can never be updated. Before placement and routing, no power yet. Test: a hand-made
+integer network's gates classify 40 random images exactly like the Python arithmetic.
+
+Next: power from switching activity (needs a placed design), the analog variant (fixed conductances through the
+hardware lab), and a tiny language model's layer.
 
 ## Papers that seed the Papers tab
 

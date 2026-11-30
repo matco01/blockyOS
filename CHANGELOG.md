@@ -7,6 +7,16 @@ with each release. Results are only comparable within one protocol version.
 ## [Unreleased]
 
 ### Added
+- **An AI imprinted into a chip.** A digit classifier trained (with quantization-aware fine-tuning), built into sky130
+  logic with every weight a constant, synthesized, and its gates run on every test image: 95.8 % of the digits read,
+  identical to the integer network on every image, in 10 % of the area of a programmable chip holding the same
+  weights in registers. Chip Studio → Synthesis → Imprint a whole model. API `/api/imprint`. The ML environment adds
+  scikit-learn (its digits data ships with it).
+- **How accurate are the transistor simulations?** A check against the foundry's own characterization of the sky130
+  standard cells (liberty delay tables), 40 points: within 12 % on average (4 % fast), with what's left attributed to
+  layout parasitics. Chip Studio → Transistors → How accurate is this?
+- **Model runs in studies.** A real model on a simulated chip at every point of a study (ADC bits, drift, noise,
+  presets), with the hardware lab's confidence intervals over chips.
 - **Research studies.** A hardware project's Studies tab: a question and hypothesis, any Chip Studio simulator (a
   part's schematic too), one setting varied and an optional series to compare, metrics per Monte Carlo chip, every
   point with a 95 % confidence interval, series compared by Welch's interval ("clear" or "within the noise"),

@@ -33,12 +33,19 @@ CREATE TABLE IF NOT EXISTS hw_studies (
     finished_at   REAL
 );
 """
-KINDS = ("schematic", "sram", "1t1r", "sar", "architecture", "synthesis")
+KINDS = ("schematic", "sram", "1t1r", "sar", "architecture", "synthesis", "model")
 MAX_POINTS = 200
 _cancel: set[int] = set()
+_loop = None  # the server's event loop: hardware lab runs are started on it from the study thread
 
 
 def init() -> None:
+    import asyncio
+    global _loop
+    try:
+        _loop = asyncio.get_running_loop()
+    except RuntimeError:
+        _loop = None
     with db.connect() as c:
         c.executescript(SCHEMA)
         c.execute("UPDATE hw_studies SET status = 'error', error = 'Interrupted by a restart' WHERE status = 'running'")
@@ -74,6 +81,8 @@ def summarize(values: list[float]) -> dict:
 def from_stat(st: dict) -> dict:
     """A simulator's own summary (mean, sd, n) as a study point."""
     n, sd = st.get("n") or 0, st.get("sd")
+    if st.get("ci95") is not None:  # the hardware lab computes its own interval over chips
+        return {"mean": st.get("mean"), "sd": sd, "n": n, "ci95": st["ci95"]}
     return {"mean": st.get("mean"), "sd": sd, "n": n, "ci95": t95(n - 1) * sd / math.sqrt(n) if n > 1 and sd is not None else None}
 
 
@@ -170,13 +179,25 @@ METRICS = {
     "architecture": [("tokens_per_s", "Tokens per second", "tok/s"), ("per_token.energy_j", "Energy per token", "J"),
                      ("live_share", "Traffic left if weights stay", ""), ("per_token.bytes_total", "Bytes per token", "B")],
     "synthesis": [("area_um2", "Cell area", "µm²"), ("cells", "Cells", ""), ("critical_path_s", "Critical path", "s")],
+    "model": [("summary.kld", "KL divergence from the exact model", ""), ("summary.same_top", "Same top token", "%"),
+              ("summary.ppl", "Perplexity on the chip", ""), ("output_error", "Matrix output error", "")],
 }
 
 
 # ---------- Running one point ----------
 
 def _set(body: dict, key: str, value):
-    """Applies one setting: a plain key, or part:<id>.<param> for a schematic part."""
+    """Applies one setting: a plain key, part:<id>.<param> for a schematic part, or chip.<setting> for the hardware
+    lab's chip (chip.prog_noise.sigma and the like go one level deeper)."""
+    if key.startswith("chip."):
+        path = key[5:].split(".")
+        cur = body.setdefault("chip", {})
+        for k in path[:-1]:
+            if not isinstance(cur.get(k), dict):
+                cur[k] = {"model": "constant"} if k in ("prog_noise", "read_noise", "drift") else {}
+            cur = cur[k]
+        cur[path[-1]] = value
+        return
     if key.startswith("part:"):
         pid, param = key[5:].split(".", 1)
         part = next((p for p in body["schematic"]["parts"] if p["id"] == pid), None)
@@ -196,7 +217,31 @@ def _simulate(kind: str, body: dict) -> dict:
         return archlab.simulate(body)
     if kind == "synthesis":
         return rtl.synthesize(body)
+    if kind == "model":
+        return _model_run(body)
     raise ValueError(f"kind must be one of {', '.join(KINDS)}")
+
+
+def _model_run(body: dict, sid: int | None = None) -> dict:
+    """A real model on a simulated chip (the hardware lab), started on the server's event loop; waits for it."""
+    import asyncio
+    from . import hwlab, torchlab
+    if _loop is None:
+        raise RuntimeError("Model runs need the server running")
+
+    async def go():
+        return hwlab.start(body)
+    jid = asyncio.run_coroutine_threadsafe(go(), _loop).result(timeout=60)
+    while True:
+        j = torchlab.job(jid)
+        if j and j["status"] == "done":
+            return {**j["results"], "job_id": jid}
+        if j and j["status"] == "error":
+            raise RuntimeError(f"Hardware lab job {jid}: {j.get('error')}")
+        if sid is not None and sid in _cancel:
+            torchlab.cancel(jid)
+            raise RuntimeError("Cancelled")
+        time.sleep(3)
 
 
 def check(spec: dict) -> dict:
@@ -234,7 +279,7 @@ def _run(sid: int) -> None:
             _set(body, vary["key"], xv)
             t0 = time.time()
             try:
-                res = _simulate(kind, body)
+                res = _model_run(body, sid) if kind == "model" else _simulate(kind, body)
                 vals = {m["id"]: _metric(kind, m, res) for m in spec["metrics"]}
                 points.append({"series": sv, "x": xv, "metrics": vals, "seconds": round(time.time() - t0, 2)})
             except (ValueError, RuntimeError) as e:
@@ -389,7 +434,10 @@ def methods(s: dict) -> str:
             "1t1r": f"{ng or 'ngspice'} with sky130_fd_pr: a 1T1R compute-in-memory column with bitline wire segments",
             "sar": f"{ng or 'ngspice'} with sky130_fd_pr for a StrongARM comparator, and an exact charge-redistribution model of the capacitor DAC",
             "architecture": "an analytic per-token count of bytes moved, multiply-accumulates and converter operations, with a roofline time",
-            "synthesis": "Yosys onto the sky130_fd_sc_hd standard cells (typical corner, 25 °C, 1.8 V), checked at gate level with Icarus Verilog"}[kind]
+            "synthesis": "Yosys onto the sky130_fd_sc_hd standard cells (typical corner, 25 °C, 1.8 V), checked at gate level with Icarus Verilog",
+            "model": f"Blocky's hardware lab: the model {base.get('checkpoint', '?')} run layer by layer with every linear layer on the simulated chip "
+                     f"(analog devices from IBM AIHWKit's PCM model, converters, tiles) against the exact model on WikiText-2 test text "
+                     f"({base.get('chunks', 16)} chunks); {base.get('trials', 5)} chips per point"}[kind]
     chips = base.get("trials")
     v, sr = spec["vary"], spec.get("series")
     txt = [f"{s['title']}. Simulated with {tool}."]

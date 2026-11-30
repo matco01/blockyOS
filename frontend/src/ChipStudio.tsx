@@ -7,6 +7,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Atom, Binary, CircuitBoard, Cpu, Network, Waves, Zap } from "lucide-react";
 import RtlLevel from "./RtlLevel";
 import SchematicEditor from "./SchematicEditor";
+import HwValidationPanel from "./HwValidationPanel";
 import SiliconLevel from "./SiliconLevel";
 import ArchLevel from "./ArchLevel";
 import CircuitLevel from "./CircuitLevel";
@@ -107,14 +108,15 @@ The model reads real text on the chip and on exact hardware. Blocky reports how 
 
 /** Transistors: draw your own circuit, or run the ready-made studies (SRAM, 1T1R, SAR ADC, inverter). */
 function TransistorLevel({ pro }: { pro: boolean }) {
-  const [view, setView] = useState<"draw" | "studies">("draw");
+  const [view, setView] = useState<"draw" | "studies" | "trust">("draw");
   return (
     <div className="si">
       <div className="seg" role="tablist">
         <button role="tab" aria-selected={view === "draw"} className={view === "draw" ? "on" : ""} onClick={() => setView("draw")}>Draw a circuit</button>
         <button role="tab" aria-selected={view === "studies"} className={view === "studies" ? "on" : ""} onClick={() => setView("studies")}>Ready-made studies</button>
+        <button role="tab" aria-selected={view === "trust"} className={view === "trust" ? "on" : ""} onClick={() => setView("trust")}>How accurate is this?</button>
       </div>
-      {view === "draw" ? <SchematicEditor pro={pro} /> : <SiliconLevel pro={pro} />}
+      {view === "draw" ? <SchematicEditor pro={pro} /> : view === "studies" ? <SiliconLevel pro={pro} /> : <HwValidationPanel />}
     </div>
   );
 }

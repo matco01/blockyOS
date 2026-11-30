@@ -24,6 +24,22 @@ def silicon_run(body: dict):
         _bad(e)
 
 
+@router.get("/api/silicon/validation")
+def silicon_validation():
+    """The last check of the transistor simulations against the foundry's characterization of the sky130 standard
+    cells (liberty delay tables), with and without junction capacitance, and whether a check is running."""
+    from .. import hwvalidate
+    return hwvalidate.cached()
+
+
+@router.post("/api/silicon/validation")
+def silicon_validation_run():
+    """Runs the check in the background (about two minutes); follow it with GET."""
+    from .. import hwvalidate
+    hwvalidate.start()
+    return {"ok": True}
+
+
 @router.post("/api/silicon/sweep")
 def silicon_sweep(body: dict):
     """The same circuit with one setting varied (vary, values: 2 to 12)."""

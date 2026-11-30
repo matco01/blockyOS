@@ -117,25 +117,29 @@ def synthesize(body: dict) -> dict:
     if not st["ready"]:
         raise RuntimeError("Synthesis needs Yosys and the sky130 standard cells: " + (st["install"] or "sudo apt install yosys"))
     g = generate(body)
-    lib = _lib_dir() / "lib" / CORNER_LIB
     with tempfile.TemporaryDirectory(prefix="blocky-rtl-") as d:
-        Path(d, "design.v").write_text(g["verilog"])
-        # ABC maps to the library and reports area and the critical path with the library's timing (stime -p).
-        abc = "+strash;dch;map,-B,0.9;topo;stime,-c;buffer,-c;upsize,-c;dnsize,-c;stime,-p"  # commas = spaces inside the ABC script
-        script = "\n".join([
-            "read_verilog -sv design.v", f"synth -flatten -top {g['top']}", f"dfflibmap -liberty {lib} {DONT_USE}",
-            f"abc -liberty {lib} {DONT_USE} -script {abc}", "opt_clean -purge", f"stat -liberty {lib}", "write_verilog -noattr netlist.v"])
-        Path(d, "synth.ys").write_text(script)
-        p = _run(["yosys", "-q", "-l", "yosys.log", "-s", "synth.ys"], d)
-        log = Path(d, "yosys.log").read_text() if Path(d, "yosys.log").is_file() else p.stdout + p.stderr
-        if p.returncode:
-            raise ValueError("Yosys: " + "\n".join(ln for ln in log.splitlines() if "ERROR" in ln or "error" in ln)[-600:] or log[-600:])
-        netlist = Path(d, "netlist.v").read_text()
-        res = _parse(log)
+        res, log, netlist = yosys(g["verilog"], g["top"], d)
         res["check"] = _check(g, d) if g.get("check") and shutil.which("iverilog") else None
     res.update({"design": {k: v for k, v in g.items() if k != "check"}, "netlist": netlist if len(netlist) < 400_000 else None,
                 "library": f"{LIB}, {CORNER_LIB}", "log_tail": log.splitlines()[-40:]})
     return res
+
+
+def yosys(verilog: str, top: str, d: str, timeout: int = 1800) -> tuple[dict, str, str]:
+    """Synthesizes Verilog in folder `d` onto the sky130 cells: (parsed results, the log, the gate netlist)."""
+    lib = _lib_dir() / "lib" / CORNER_LIB
+    Path(d, "design.v").write_text(verilog)
+    # ABC maps to the library and reports area and the critical path with the library's timing (stime -p).
+    abc = "+strash;dch;map,-B,0.9;topo;stime,-c;buffer,-c;upsize,-c;dnsize,-c;stime,-p"  # commas = spaces inside the ABC script
+    script = "\n".join([
+        "read_verilog -sv design.v", f"synth -flatten -top {top}", f"dfflibmap -liberty {lib} {DONT_USE}",
+        f"abc -liberty {lib} {DONT_USE} -script {abc}", "opt_clean -purge", f"stat -liberty {lib}", "write_verilog -noattr netlist.v"])
+    Path(d, "synth.ys").write_text(script)
+    p = _run(["yosys", "-q", "-l", "yosys.log", "-s", "synth.ys"], d, timeout=timeout)
+    log = Path(d, "yosys.log").read_text() if Path(d, "yosys.log").is_file() else p.stdout + p.stderr
+    if p.returncode:
+        raise ValueError("Yosys: " + ("\n".join(ln for ln in log.splitlines() if "ERROR" in ln or "error" in ln)[-600:] or log[-600:]))
+    return _parse(log), log, Path(d, "netlist.v").read_text()
 
 
 def _parse(log: str) -> dict:
