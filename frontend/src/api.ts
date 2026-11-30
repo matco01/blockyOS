@@ -413,9 +413,11 @@ export type CanvasEval = { issues: CanvasIssue[]; design: ArchDesign | null; res
 export type SiStat = { mean: number | null; sd: number | null; min: number | null; max: number | null; n: number; failed: number };
 export type SiResult = { circuit: string; settings: Record<string, number | string>; results: Record<string, SiStat | number>;
   memory_block?: { read_pj_per_byte: number | null; write_pj_per_byte: number | null; scope: string };
+  array_block?: { pj_per_mac: number | null; op_time_s: number; scope: string };
+  butterfly?: { hold: { a: number[][]; b: number[][] }; read: { a: number[][]; b: number[][] } } | null;
   netlist?: string; netlists?: Record<string, string> };
 export type SiStatus = { ngspice: string | null; pdk: string | null; ready: boolean; install: string | null; corners: string[];
-  defaults: { inverter: Record<string, number | string>; sram: Record<string, number | string> } };
+  defaults: { inverter: Record<string, number | string>; sram: Record<string, number | string>; "1t1r": Record<string, number | string> } };
 export type HwDesign = { id: number; project_id: number; parent_id: number | null; name: string; note: string; design: ArchDesign; created_at: number };
 export type HwRun = { id: number; project_id: number; design_id: number | null; level: string; label: string; config: Record<string, unknown>; results: Record<string, unknown>; status: string; created_at: number };
 export type HwPaper = { id: number; project_id: number; title: string; authors: string; year: number | null; url: string; question: string; notes: string };

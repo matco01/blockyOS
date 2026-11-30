@@ -13,8 +13,11 @@ with each release. Results are only comparable within one protocol version.
   version, reopen any version. Double-click a block to go one level down (memory → transistors, array → circuit,
   compute → gates). API `/api/hwprojects/{id}/canvas`.
 - **Silicon level (SkyWater sky130).** Transistor circuits in ngspice with the foundry's open models: an inverter and a
-  6T SRAM bitline column (read and write time, energy per bit, leakage, read disturb), process corners, temperature,
-  supply, Monte Carlo mismatch, sweeps and netlists. A column's energy can be applied to a memory block on the canvas.
+  6T SRAM bitline column (read and write time, energy per bit, leakage, read disturb, hold and read static noise
+  margins with butterfly curves, a sense amplifier with the full read path and wrong reads counted over Monte Carlo
+  chips), and a 1T1R compute-in-memory column (how far access transistors and wires bend the multiply-accumulate,
+  energy per MAC); process corners, temperature, supply, Monte Carlo mismatch, sweeps and netlists. Results apply to
+  the memory and array blocks on the canvas. Chip Studio gains a Transistors level.
   The installer adds the sky130 transistor models (about 200 MB). API `/api/silicon`.
 - **Hardware projects.** New project → *Hardware*: chip designs as versions (each derived from a parent, saved in full so
   every run repeats exactly), Simulate, Compare (every design against its parent: speed and energy ratios) and Papers

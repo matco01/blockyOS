@@ -48,7 +48,7 @@ def status() -> dict:
     ok = pdk.joinpath("all.spice").is_file()
     return {"ngspice": ng, "pdk": "sky130A" if ok else None, "pdk_root": str(pdk_root()), "ready": bool(ng and ok),
             "install": None if ok else PDK_INSTALL, "corners": CORNERS,
-            "defaults": {"inverter": INV_DEFAULTS, "sram": SRAM_DEFAULTS}}
+            "defaults": {"inverter": INV_DEFAULTS, "sram": SRAM_DEFAULTS, "1t1r": ONE_T_ONE_R_DEFAULTS}}
 
 
 def core_library(corner: str) -> Path:
@@ -109,10 +109,12 @@ def _header(title, s, mismatch):
             f".param mc_mm={1 if mismatch else 0}", f'.include "{lib}"', f".temp {s['temp_c']:g}", f".param vdd={s['vdd']:g}"]
 
 
-def _run(netlist: str, seed: int, timeout=120) -> dict[str, float]:
-    """Runs ngspice in batch mode; returns every `meas` result by name (lower case). A failed measurement is NaN."""
+def _run(netlist: str, seed: int, timeout=120, files: tuple[str, ...] = ()) -> dict:
+    """Runs ngspice in batch mode; returns every `meas` result by name (lower case). A failed measurement is NaN.
+    `files`: data files the netlist writes (`wrdata`), returned as rows of numbers under "__files__"."""
     if not shutil.which("ngspice"):
         raise RuntimeError("ngspice isn't installed (sudo apt install ngspice).")
+    data: dict[str, list[list[float]]] = {}
     with tempfile.TemporaryDirectory(prefix="blocky-si-") as d:
         cir = Path(d) / "c.cir"
         cir.write_text(netlist.replace("{SEED}", str(seed)))
@@ -122,7 +124,11 @@ def _run(netlist: str, seed: int, timeout=120) -> dict[str, float]:
             p = subprocess.run(["ngspice", "-b", str(cir)], capture_output=True, text=True, timeout=timeout, cwd=d, env=env)
         except subprocess.TimeoutExpired:
             raise RuntimeError("ngspice took too long") from None
-    out: dict[str, float] = {}
+        for name in files:
+            f = Path(d) / name
+            if f.is_file():
+                data[name] = [[float(x) for x in ln.split()] for ln in f.read_text().splitlines() if ln.strip()]
+    out: dict = {"__files__": data} if files else {}
     for ln in p.stdout.splitlines():
         m = re.match(r"\s*(\w+)\s+=\s+([-+0-9.eE]+)", ln)
         if m:
@@ -130,15 +136,15 @@ def _run(netlist: str, seed: int, timeout=120) -> dict[str, float]:
         m = re.match(r"\s*(\w+)\s*=\s*failed", ln, re.I)
         if m:
             out[m.group(1).lower()] = math.nan
-    if not out and p.returncode:
+    if len(out) == (1 if files else 0) and not any(data.values()) and p.returncode:
         raise RuntimeError("ngspice failed: " + (p.stderr or p.stdout)[-400:])
     return out
 
 
-def _trials(netlist: str, s: dict) -> list[dict]:
+def _trials(netlist: str, s: dict, files: tuple[str, ...] = ()) -> list[dict]:
     seeds = [s["seed"] + k for k in range(s["trials"])]
     with ThreadPoolExecutor(max_workers=min(len(seeds), os.cpu_count() or 4)) as ex:
-        return list(ex.map(lambda sd: _run(netlist, sd), seeds))
+        return list(ex.map(lambda sd: _run(netlist, sd, files=files), seeds))
 
 
 def _summary(rows: list[dict], key: str) -> dict:
@@ -185,7 +191,33 @@ def inverter(body: dict) -> dict:
 # ---------- 6T SRAM column ----------
 
 SRAM_DEFAULTS = {"corner": "tt", "temp_c": 27, "vdd": 1.8, "trials": 1, "seed": 1, "rows": 64, "w_pd": 0.84, "w_ax": 0.42,
-                 "w_pu": 0.42, "w_pre": 1.0, "bl_wire_ff": 0.15, "sense_mv": 100.0}
+                 "w_pu": 0.42, "w_pre": 1.0, "bl_wire_ff": 0.15, "sense_mv": 100.0, "w_sa": 1.0, "sae_ps": 0}
+
+
+def _snm(curve_a: list[tuple[float, float]], curve_b: list[tuple[float, float]]) -> float:
+    """Static noise margin from a butterfly plot (Seevinck, List, Lohstroh, IEEE JSSC 1987): rotate both curves by 45°,
+    so the diagonal of the largest square inside each lobe is the largest gap between them along u = (q + qb)/√2 at the
+    same v = (qb − q)/√2. SNM = the smaller lobe's square side = gap / √2. A lobe that doesn't exist (the cell has only
+    one stable state) gives 0."""
+    r2 = math.sqrt(2)
+    rot = lambda pts: sorted(((qb - q) / r2, (q + qb) / r2) for q, qb in pts)  # noqa: E731
+    a, b = rot(curve_a), rot(curve_b)
+
+    def at(pts, v):
+        for (v0, u0), (v1, u1) in zip(pts, pts[1:]):
+            if v0 <= v <= v1:
+                return u0 if v1 == v0 else u0 + (u1 - u0) * (v - v0) / (v1 - v0)
+        return None
+    lo, hi = max(a[0][0], b[0][0]), min(a[-1][0], b[-1][0])
+    gaps = []
+    for k in range(401):
+        v = lo + (hi - lo) * k / 400
+        ua, ub = at(a, v), at(b, v)
+        if ua is not None and ub is not None:
+            gaps.append(ua - ub)
+    if not gaps:
+        return 0.0
+    return max(0.0, min(max(gaps), max(-g for g in gaps))) / r2
 
 
 def sram(body: dict) -> dict:
@@ -254,7 +286,56 @@ def sram(body: dict) -> dict:
         ".control", "set rndseed={SEED}", "run",
         "meas tran i_cell avg i(Vcell) from=1.5n to=2n", "meas tran i_bl avg i(Vbl) from=1.5n to=2n", "meas tran i_blb avg i(Vblb) from=1.5n to=2n",
         ".endc", ".end"])
+    # Static noise margins: two half-cells (each an inverter with its access transistor to a bitline at VDD) swept by
+    # the same input, held (word line off) and read (word line on). Each half has its own transistors, so with
+    # mismatch the two wings of the butterfly differ, as on a real chip.
+    def half(tag, wl_node):
+        return [_fet(f"pu{tag}", f"y{tag}", "x", "vcell", "vcell", "p", wpu), _fet(f"pd{tag}", f"y{tag}", "x", "0", "0", "n", wpd),
+                _fet(f"ax{tag}", "vbl", wl_node, f"y{tag}", "0", "n", wax)]
+    step = v / 200
+    snm = "\n".join(_header("6T SRAM static noise margins", s, mm) + ["Vcell vcell 0 {vdd}", "Vbl vbl 0 {vdd}", "Vwl wlon 0 {vdd}", "Vx x 0 0"]
+                    + half("ha", "0") + half("hb", "0") + half("ra", "wlon") + half("rb", "wlon") + [
+        f".dc Vx 0 {v:g} {step:g}",
+        ".control", "set rndseed={SEED}", "run", "wrdata snm.txt v(yha) v(yhb) v(yra) v(yrb)", ".endc", ".end"])
+
     rows_r, rows_w, rows_l = _trials(read, s), _trials(write, s), _trials(leak, s)
+    rows_n = _trials(snm, s, files=("snm.txt",))
+    curves = None
+    for r in rows_n:
+        data = r.pop("__files__", {}).get("snm.txt") or []
+        if not data:
+            continue
+        x = [row[0] for row in data]
+        ha, hb, ra, rb = ([row[k] for row in data] for k in (1, 3, 5, 7))
+        # Curve A: q = x, qb = fA(x). Curve B (the other inverter, mirrored): q = fB(x), qb = x.
+        r["snm_hold_v"] = _snm(list(zip(x, ha)), list(zip(hb, x)))
+        r["snm_read_v"] = _snm(list(zip(x, ra)), list(zip(rb, x)))
+        if curves is None:
+            pick = lambda xs, ys: [[round(a, 4), round(b, 4)] for a, b in list(zip(xs, ys))[::2]]  # noqa: E731
+            curves = {"hold": {"a": pick(x, ha), "b": pick(hb, x)}, "read": {"a": pick(x, ra), "b": pick(rb, x)}}
+
+    # Sense amplifier: a latch isolated from the bitlines when it fires. It fires a set time after the word line rises
+    # (auto: 1.5 x the measured time to the sense margin). A read is correct when the latch settles the right way.
+    t_read_mean = _summary(rows_r, "t_read")["mean"]
+    sae_ps = _num(body, "sae_ps", 0, 2000, 0) or max(10.0, 1.5 * (t_read_mean or 30e-12) * 1e12)
+    wsa = _num(body, "w_sa", W_MIN, 10, SRAM_DEFAULTS["w_sa"])
+    t_fire = 0.61e-9 + sae_ps * 1e-12
+    sae = f"Vsae sae 0 PWL(0 0 {t_fire - 10e-12:g} 0 {t_fire + 10e-12:g} {v:g} 1.6n {v:g} 1.62n 0)"
+    sa = [_fet("sapi1", "sa", "sae", "bl", "vsa", "p", wsa), _fet("sapi2", "sab", "sae", "blb", "vsa", "p", wsa),
+          _fet("sap1", "sa", "sab", "vsa", "vsa", "p", wsa), _fet("san1", "sa", "sab", "tail", "0", "n", wsa),
+          _fet("sap2", "sab", "sa", "vsa", "vsa", "p", wsa), _fet("san2", "sab", "sa", "tail", "0", "n", wsa),
+          _fet("saf", "tail", "sae", "0", "0", "n", 2 * wsa), "Csa sa 0 1f", "Csab sab 0 1f"]
+    read_sa = "\n".join(_header(f"6T SRAM column read with sense amplifier, {n} rows", s, mm) + sup + ["Vsa vsa 0 {vdd}", pre, wl, sae]
+                        + pre_fets + column(False) + sa + [
+        "Bsad sad 0 V=v(sab)-v(sa)",
+        ".tran 2p 3n uic",
+        ".control", "set rndseed={SEED}", "run",
+        f"meas tran t_sa trig v(sae) val={v / 2:g} rise=1 targ v(sad) val={0.9 * v:g} rise=1",
+        "meas tran sa_final find v(sad) at=1.5n",
+        "meas tran q_sa integ i(Vsa) from=0.5n to=3n",
+        ".endc", ".end"])
+    rows_s = _trials(read_sa, s)
+
     for r in rows_r + rows_w:
         # Charge drawn from each supply (negative current = sourced) times VDD.
         r["energy_j"] = -(r.get("q_cell", 0) + r.get("q_wl", 0) + r.get("q_recharge", 0)) * v
@@ -262,28 +343,42 @@ def sram(body: dict) -> dict:
         r["read_disturb_v"] = r.get("v_q0_max", math.nan)
     for r in rows_l:
         r["leak_w_per_cell"] = -(r.get("i_cell", 0) + r.get("i_bl", 0) + r.get("i_blb", 0)) * v / n
+    for r in rows_s:
+        r["correct"] = 1.0 if r.get("sa_final", -1) > v / 2 else 0.0
+        r["sa_energy_j"] = -r.get("q_sa", 0) * v
+        # Word line at half supply to the latch's output: the wait before firing, then the latch.
+        r["read_path_s"] = sae_ps * 1e-12 + r.get("t_sa", math.nan)  # NaN when the latch never resolved
     read_e = _summary(rows_r, "energy_j")
     write_e = _summary(rows_w, "energy_j")
+    sa_e = _summary(rows_s, "sa_energy_j")
+    failures = sum(1 for r in rows_s if not r["correct"])
     cell_area = _cell_area_um2(wpd, wax, wpu)
+    full_read = (read_e["mean"] or 0) + (sa_e["mean"] or 0) if read_e["mean"] else None
     return {
-        "circuit": "sram", "settings": {**s, "rows": n, "w_pd": wpd, "w_ax": wax, "w_pu": wpu, "w_pre": wpre, "bl_wire_ff": cw, "sense_mv": sense * 1000},
+        "circuit": "sram", "settings": {**s, "rows": n, "w_pd": wpd, "w_ax": wax, "w_pu": wpu, "w_pre": wpre, "bl_wire_ff": cw,
+                                        "sense_mv": sense * 1000, "w_sa": wsa, "sae_ps": sae_ps},
         "results": {
             "read_time_s": _summary(rows_r, "t_read"), "read_energy_per_bit_j": read_e,
             "write_time_s": _summary(rows_w, "t_write"), "write_energy_per_bit_j": write_e,
             "read_disturb_v": _summary(rows_r, "read_disturb_v"),
             "leakage_w_per_cell": _summary(rows_l, "leak_w_per_cell"),
+            "snm_hold_v": _summary(rows_n, "snm_hold_v"), "snm_read_v": _summary(rows_n, "snm_read_v"),
+            "read_path_s": _summary(rows_s, "read_path_s"), "sense_amp_energy_j": sa_e, "sense_amp_resolve_s": _summary(rows_s, "t_sa"),
+            "read_failures": failures, "chips": len(rows_s),
             "cell_ratio": wpd / wax, "pullup_ratio": wpu / wax, "cell_area_um2_estimate": cell_area,
         },
-        # What a Memory block on the canvas can take from this run (column only: see `scope`).
+        "butterfly": curves,
+        # What a Memory block on the canvas can take from this run (column + sense amplifier: see `scope`).
         "memory_block": {
-            "read_pj_per_byte": read_e["mean"] * 8e12 if read_e["mean"] else None,
+            "read_pj_per_byte": full_read * 8e12 if full_read else None,
             "write_pj_per_byte": write_e["mean"] * 8e12 if write_e["mean"] else None,
-            "scope": "One bitline column per bit (cells, bitlines, precharge, word line). Not included: row decoders, sense "
-                     "amplifiers, wires to and from the array, I/O. A full SRAM macro costs more per byte.",
+            "scope": "One bitline column and its sense amplifier per bit (cells, bitlines, precharge, word line, latch). Not "
+                     "included: row decoders, column multiplexers, wires to and from the array, I/O. A full SRAM macro "
+                     "costs more per byte.",
         },
-        "trials": {"read": rows_r, "write": rows_w, "leakage": rows_l},
-        "netlists": {"read": read.replace("{SEED}", str(s["seed"])), "write": write.replace("{SEED}", str(s["seed"])),
-                     "leakage": leak.replace("{SEED}", str(s["seed"]))},
+        "trials": {"read": rows_r, "write": rows_w, "leakage": rows_l, "snm": rows_n, "sense": rows_s},
+        "netlists": {k: x.replace("{SEED}", str(s["seed"])) for k, x in
+                     (("read", read), ("read with sense amplifier", read_sa), ("write", write), ("leakage", leak), ("noise margins", snm))},
     }
 
 
@@ -294,18 +389,120 @@ def _cell_area_um2(wpd, wax, wpu) -> float:
     return base * (wpd + wax + wpu) / (0.84 + 0.42 + 0.42)
 
 
+# ---------- 1T1R compute-in-memory column ----------
+
+ONE_T_ONE_R_DEFAULTS = {"corner": "tt", "temp_c": 27, "vdd": 1.8, "trials": 8, "seed": 1, "rows": 64, "w_ax": 0.42,
+                        "v_wl": 1.8, "v_read": 0.2, "g_max_us": 25.0, "g_min_us": 0.1, "r_wire_ohm": 1.0, "op_time_ns": 100.0}
+
+
+def one_t_one_r(body: dict) -> dict:
+    """One column of a compute-in-memory array with real access transistors. Every row: input voltage x_i·V_read on its
+    source line → a resistive memory device of conductance G_i → a sky130 access transistor (gate at V_wl) → the
+    bitline, held at 0 V by the readout (ideal transimpedance amplifier). Bitline wire segments of r_wire ohms join the
+    cells. The column current should be Σ x_i·V_read·G_i; the transistors' resistance and the wires make it smaller.
+    Each trial is a new input vector (weights fixed by the seed); with `mismatch`, also a new chip.
+    Reported: the error against the ideal sum, its spread, the share caused by the transistors, energy per MAC."""
+    import random
+    s = _common(body, ONE_T_ONE_R_DEFAULTS)
+    n = int(_num(body, "rows", 2, MAX_ROWS, ONE_T_ONE_R_DEFAULTS["rows"]))
+    wax = _num(body, "w_ax", W_MIN, 20, ONE_T_ONE_R_DEFAULTS["w_ax"])
+    vwl = _num(body, "v_wl", 0.5, 1.95, ONE_T_ONE_R_DEFAULTS["v_wl"])
+    vr = _num(body, "v_read", 0.01, 1.0, ONE_T_ONE_R_DEFAULTS["v_read"])
+    gmax = _num(body, "g_max_us", 0.1, 1000, ONE_T_ONE_R_DEFAULTS["g_max_us"]) * 1e-6
+    gmin = _num(body, "g_min_us", 0, 100, ONE_T_ONE_R_DEFAULTS["g_min_us"]) * 1e-6
+    rw = _num(body, "r_wire_ohm", 0, 1000, ONE_T_ONE_R_DEFAULTS["r_wire_ohm"])
+    top = _num(body, "op_time_ns", 0.1, 1e5, ONE_T_ONE_R_DEFAULTS["op_time_ns"]) * 1e-9
+    mismatch = bool(body.get("mismatch", False))
+    if gmin >= gmax:
+        raise ValueError("g_min_us must be below g_max_us")
+    rng = random.Random(s["seed"])
+    weights = [rng.random() for _ in range(n)]
+    G = [gmin + w * (gmax - gmin) for w in weights]
+
+    def netlist(x: list[float], ideal_switch: bool = False) -> str:
+        L = _header(f"1T1R column, {n} rows" + (", ideal switches" if ideal_switch else ""), s, mismatch) + [f"Vwl wl 0 {vwl:g}", "Vout bl0 0 0"]
+        for i in range(n):
+            L += [f"Vin{i} sl{i} 0 {x[i] * vr:.6g}", f"Rdev{i} sl{i} m{i} {1 / G[i]:.6g}",
+                  f"Vsw{i} bl{i + 1} m{i} 0" if ideal_switch else _fet(f"ax{i}", f"bl{i + 1}", "wl", f"m{i}", "0", "n", wax)]
+            # The bitline: cell i taps node bl{i+1}; segments lead down to the readout at bl0.
+            L.append(f"Rw{i} bl{i + 1} bl{i} {max(rw, 1e-6):g}")
+        L += [".op", ".control", "set rndseed={SEED}", "run", "print i(Vout)"]
+        for i in range(n):
+            L.append(f"print i(Vin{i})")
+        L += [".endc", ".end"]
+        return "\n".join(L)
+
+    # Inputs per trial; .op results come back through `print` lines.
+    vectors = [[rng.random() for _ in range(n)] for _ in range(s["trials"])]
+
+    def run(k: int) -> dict:
+        x = vectors[k]
+        out = _run_print(netlist(x), s["seed"] + k)
+        i_out = out.get("i(vout)")
+        p_in = sum(-out.get(f"i(vin{i})", 0.0) * x[i] * vr for i in range(n))
+        ideal = sum(x[i] * vr * G[i] for i in range(n))
+        # The same column with ideal switches: what the wires alone do. The rest of the error is the transistors'.
+        i_wires = _run_print(netlist(x, ideal_switch=True), s["seed"] + k).get("i(vout)")
+        e = (i_out - ideal) / ideal if i_out is not None and ideal else math.nan
+        e_w = (i_wires - ideal) / ideal if i_wires is not None and ideal else math.nan
+        # The readout holds the bitline at 0 V, so the current into it is negative in SPICE's convention: compare magnitudes.
+        return {"i_column": abs(i_out), "i_ideal": ideal, "power_w": p_in, "error": e, "error_wires": e_w, "error_transistors": e - e_w}
+    with ThreadPoolExecutor(max_workers=min(len(vectors), os.cpu_count() or 4)) as ex:
+        rows = list(ex.map(run, range(len(vectors))))
+    for r in rows:
+        r["energy_per_mac_j"] = r["power_w"] * top / n
+    err = _summary(rows, "error")
+    e_mac = _summary(rows, "energy_per_mac_j")
+    return {
+        "circuit": "1t1r", "settings": {**s, "rows": n, "w_ax": wax, "v_wl": vwl, "v_read": vr, "g_max_us": gmax * 1e6,
+                                        "g_min_us": gmin * 1e6, "r_wire_ohm": rw, "op_time_ns": top * 1e9, "mismatch": mismatch},
+        "results": {"column_error": err, "error_from_wires": _summary(rows, "error_wires"),
+                    "error_from_transistors": _summary(rows, "error_transistors"), "energy_per_mac_j": e_mac, "column_current_a": _summary(rows, "i_column"),
+                    "ideal_current_a": _summary(rows, "i_ideal")},
+        "array_block": {"pj_per_mac": e_mac["mean"] * 1e12 if e_mac["mean"] else None, "op_time_s": top,
+                        "scope": "The array's own energy: currents through devices, transistors and wires during one read of "
+                                 "length op_time. Not included: DAC, ADC, drivers (they are their own blocks)."},
+        "trials": rows, "netlist": netlist(vectors[0]).replace("{SEED}", str(s["seed"])),
+    }
+
+
+def _run_print(netlist: str, seed: int) -> dict[str, float]:
+    """Runs an operating-point netlist and collects `print` results (`name = value`) by name, lower case."""
+    if not shutil.which("ngspice"):
+        raise RuntimeError("ngspice isn't installed (sudo apt install ngspice).")
+    with tempfile.TemporaryDirectory(prefix="blocky-si-") as d:
+        cir = Path(d) / "c.cir"
+        cir.write_text(netlist.replace("{SEED}", str(seed)))
+        try:
+            p = subprocess.run(["ngspice", "-b", str(cir)], capture_output=True, text=True, timeout=120, cwd=d,
+                               env={**os.environ, "OMP_NUM_THREADS": "1"})
+        except subprocess.TimeoutExpired:
+            raise RuntimeError("ngspice took too long") from None
+    out = {}
+    for ln in p.stdout.splitlines():
+        m = re.match(r"\s*(i\([\w.]+\)|v\([\w.]+\))\s*=\s*([-+0-9.eE]+)", ln)
+        if m:
+            out[m.group(1).lower()] = float(m.group(2))
+    if not out:
+        raise RuntimeError("ngspice failed: " + (p.stderr or p.stdout)[-400:])
+    return out
+
+
 def simulate(body: dict) -> dict:
     kind = body.get("circuit", "sram")
     if kind == "inverter":
         return inverter(body)
     if kind == "sram":
         return sram(body)
-    raise ValueError("circuit must be inverter or sram")
+    if kind == "1t1r":
+        return one_t_one_r(body)
+    raise ValueError("circuit must be inverter, sram or 1t1r")
 
 
 SWEEP_KEYS = {"rows": "Rows on the bitline", "vdd": "Supply voltage (V)", "temp_c": "Temperature (°C)", "w_pd": "Pull-down width (µm)",
               "w_ax": "Access width (µm)", "w_pu": "Pull-up width (µm)", "bl_wire_ff": "Bitline wire per cell (fF)", "load_ff": "Load (fF)",
-              "wn": "NMOS width (µm)", "wp": "PMOS width (µm)", "corner": "Process corner"}
+              "wn": "NMOS width (µm)", "wp": "PMOS width (µm)", "corner": "Process corner", "v_wl": "Word line voltage (V)",
+              "v_read": "Read voltage (V)", "g_max_us": "Largest conductance (µS)", "r_wire_ohm": "Wire per cell (Ω)", "w_sa": "Sense amplifier width (µm)"}
 
 
 def sweep(body: dict) -> dict:

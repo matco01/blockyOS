@@ -32,10 +32,25 @@ in the circuit.
   Read disturb (how far the stored 0 rises), cell and pull-up ratios, a rough area estimate.
 - Corners (tt, ff, ss, fs, sf), temperature, supply; Monte Carlo with the kit's mismatch models (one seed per trial,
   trials in parallel); sweeps; every netlist returned and runnable with ngspice.
-- **Scope of the numbers applied to a Memory block**: one column per bit. Row decoders, sense amplifiers, wires to and
-  from the array and I/O are not included, so a full SRAM macro costs more per byte; the block records the source.
+- **Static noise margins** (hold and read): two half-cells, each an inverter with its access transistor to a bitline at
+  VDD, swept by the same input (each half has its own transistors, so mismatch makes the butterfly asymmetric, as on a
+  chip). SNM = the side of the largest square in the smaller eye, by the 45° rotation of Seevinck, List and Lohstroh
+  (IEEE JSSC 1987); a cell with one stable state gives 0. The butterfly curves of the first chip are returned.
+- **Sense amplifier**: a latch isolated from the bitlines when it fires, a set time after the word line (auto: 1.5 × the
+  measured time to the sense margin). Read path = that wait + the latch resolving to 90 % of VDD. A read is wrong when
+  the latch settles the other way: over Monte Carlo chips, the count of wrong reads is the failure rate.
+- **Scope of the numbers applied to a Memory block**: one column and its sense amplifier per bit. Row decoders,
+  column multiplexers, wires to and from the array and I/O are not included, so a full SRAM macro costs more per byte;
+  the block records the source.
+- **1T1R compute-in-memory column**: `rows` cells, each input voltage x·V_read → a memory device of conductance G → a
+  sky130 access transistor → the bitline (wire segments between cells) → a readout holding it at 0 V. The column
+  current against the ideal Σ x·V_read·G, split into the wires' share (the same column with ideal switches) and the
+  transistors' share; energy per MAC = power from the inputs × read time ÷ rows. Each trial is a new input vector
+  (weights fixed by the seed); optionally a new chip (mismatch). The energy per MAC and read time can be applied to the
+  canvas Array block (DAC and ADC are their own blocks).
 
-Next in stage 2: sense amplifier, 1T1R cell with the device models, SAR ADC, static noise margins.
+Next in stage 2: SAR ADC (comparator + capacitive DAC), the device models (programming noise, drift) inside the 1T1R
+column, and the column error feeding the hardware lab's analog chip.
 
 ## Differences from this spec in stage 1
 

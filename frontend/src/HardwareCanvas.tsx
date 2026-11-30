@@ -80,6 +80,7 @@ export default function HardwareCanvas({ pid, designs, pro, onSaved }: { pid: nu
   const [presets, setPresets] = useState<ArchPresets | null>(null);
   const [local, setLocal] = useState<{ file: string; name?: string }[]>([]);
   const [dive, setDive] = useState<string | null>(null);
+  const [arrayView, setArrayView] = useState<"cells" | "crossbar">("cells");
   const [saveForm, setSaveForm] = useState<{ name: string; note: string; parent: number | null } | null>(null);
   const [msg, setMsg] = useState("");
   const [pending, setPending] = useState<{ from: { block: string; port: string }; x: number; y: number } | null>(null);
@@ -110,6 +111,7 @@ export default function HardwareCanvas({ pid, designs, pro, onSaved }: { pid: nu
   const issuesOf = (id: string) => ev?.issues.filter((i) => i.block === id) ?? [];
   const update = (id: string, patch: Partial<CanvasBlock>) => setG((x) => x && { ...x, blocks: x.blocks.map((b) => (b.id === id ? { ...b, ...patch } : b)) });
   const setParam = (id: string, key: string, value: unknown) => setG((x) => x && { ...x, blocks: x.blocks.map((b) => (b.id === id ? { ...b, params: { ...P(b), [key]: value } } : b)) });
+  const setParams = (id: string, patch: Record<string, unknown>) => setG((x) => x && { ...x, blocks: x.blocks.map((b) => (b.id === id ? { ...b, params: { ...P(b), ...patch } } : b)) });
   const remove = useCallback((s: { block?: string; wire?: string }) => setG((x) => x && {
     ...x, blocks: x.blocks.filter((b) => b.id !== s.block),
     wires: x.wires.filter((w) => w.id !== s.wire && w.from.block !== s.block && w.to.block !== s.block),
@@ -223,10 +225,19 @@ export default function HardwareCanvas({ pid, designs, pro, onSaved }: { pid: nu
           <ChevronRight aria-hidden /><span>{diveBlock.type === "memory" ? "Cells (transistors, sky130)" : diveBlock.type === "array" ? "Crossbar circuit (ngspice)" : "Gates"}</span>
         </nav>
         {diveBlock.type === "memory" && (
-          <SiliconLevel pro={pro} target={diveBlock.label}
-            onApply={(x) => { setParam(diveBlock.id, "read_pj_per_byte", x.read_pj_per_byte); setTimeout(() => { setParam(diveBlock.id, "write_pj_per_byte", x.write_pj_per_byte); setParam(diveBlock.id, "source", x.source); }, 0); }} />
+          <SiliconLevel pro={pro} circuits={["sram", "inverter"]} target={diveBlock.label} onApply={(x) => setParams(diveBlock.id, x)} />
         )}
-        {diveBlock.type === "array" && <div className="cs"><CircuitLevel lesson={null} pro={pro} /></div>}
+        {diveBlock.type === "array" && (
+          <>
+            <div className="seg" role="tablist">
+              <button role="tab" aria-selected={arrayView === "cells"} className={arrayView === "cells" ? "on" : ""} onClick={() => setArrayView("cells")}>Cells with transistors (sky130)</button>
+              <button role="tab" aria-selected={arrayView === "crossbar"} className={arrayView === "crossbar" ? "on" : ""} onClick={() => setArrayView("crossbar")}>Crossbar with device physics</button>
+            </div>
+            {arrayView === "cells"
+              ? <SiliconLevel pro={pro} circuits={["1t1r"]} target={diveBlock.label} onApply={(x) => setParams(diveBlock.id, x)} />
+              : <div className="cs"><CircuitLevel lesson={null} pro={pro} /></div>}
+          </>
+        )}
         {diveBlock.type === "compute" && <div className="cs"><LogicLevel lesson={null} pro={pro} /></div>}
       </div>
     );

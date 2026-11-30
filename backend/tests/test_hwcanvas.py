@@ -99,6 +99,35 @@ def test_sram_column_on_sky130():
     # More cells on the bitline: more capacitance, so slower and costlier reads.
     assert big["results"]["read_time_s"]["mean"] > small["results"]["read_time_s"]["mean"]
     assert big["results"]["read_energy_per_bit_j"]["mean"] > small["results"]["read_energy_per_bit_j"]["mean"]
-    assert big["memory_block"]["read_pj_per_byte"] > 0 and "sense amplifiers" in big["memory_block"]["scope"]
+    assert big["memory_block"]["read_pj_per_byte"] > 0 and "row decoders" in big["memory_block"]["scope"]
     with pytest.raises(ValueError):
         silicon.sram({"rows": 100000})
+    # Noise margins: positive, and reading (word line on) leaves less margin than holding.
+    R = big["results"]
+    assert 0 < R["snm_read_v"]["mean"] < R["snm_hold_v"]["mean"] < big["settings"]["vdd"] / 2
+    # The sense amplifier reads the stored 0 correctly, and the full read path includes waiting for it.
+    assert R["read_failures"] == 0 and R["read_path_s"]["mean"] > R["read_time_s"]["mean"]
+    assert big["butterfly"]["read"]["a"] and big["butterfly"]["hold"]["b"]
+
+
+def test_snm_geometry():
+    """Two ideal step inverters switching at VDD/2 enclose two squares of side VDD/2."""
+    v = 1.0
+    xs = [k / 100 for k in range(101)]
+    step = [v if x < v / 2 else 0.0 for x in xs]
+    assert silicon._snm(list(zip(xs, step)), list(zip(step, xs))) == pytest.approx(v / 2, abs=0.02)
+    # A cell with one inverter stuck high has no second stable state: no margin.
+    assert silicon._snm(list(zip(xs, [v] * 101)), list(zip(step, xs))) == pytest.approx(0, abs=0.02)
+
+
+@needs_sky130
+def test_1t1r_column_on_sky130():
+    narrow, wide = silicon.one_t_one_r({"rows": 16, "trials": 2}), silicon.one_t_one_r({"rows": 16, "trials": 2, "w_ax": 2.0})
+    for r in (narrow, wide):
+        R = r["results"]
+        # Series resistance only ever lowers the column current.
+        assert R["column_error"]["mean"] < 0 and R["error_from_wires"]["mean"] <= 0
+        assert R["column_error"]["mean"] == pytest.approx(R["error_from_wires"]["mean"] + R["error_from_transistors"]["mean"])
+    # A wider access transistor has less resistance, so it bends the sum less.
+    assert abs(wide["results"]["error_from_transistors"]["mean"]) < abs(narrow["results"]["error_from_transistors"]["mean"])
+    assert narrow["array_block"]["pj_per_mac"] > 0

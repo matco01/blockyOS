@@ -4,7 +4,8 @@
  * lab: a real model on a simulated chip). Guided mode adds lessons; Researcher mode adds every setting, data and exports.
  */
 import { useMemo, useState } from "react";
-import { Binary, Cpu, Network, Waves, Zap } from "lucide-react";
+import { Atom, Binary, Cpu, Network, Waves, Zap } from "lucide-react";
+import SiliconLevel from "./SiliconLevel";
 import ArchLevel from "./ArchLevel";
 import CircuitLevel from "./CircuitLevel";
 import HardwareLab from "./HardwareLab";
@@ -16,6 +17,7 @@ import "./chipstudio.css";
 import "./hwlab.css";
 
 const LEVELS: { id: Level; name: string; sub: string; icon: typeof Zap }[] = [
+  { id: "silicon", name: "Transistors", sub: "real silicon: sky130", icon: Atom },
   { id: "circuit", name: "Circuit", sub: "physics: volts, currents", icon: Waves },
   { id: "logic", name: "Logic", sub: "gates: ones and zeros", icon: Binary },
   { id: "arch", name: "Architecture", sub: "memory, energy, speed", icon: Network },
@@ -145,6 +147,7 @@ export default function ChipStudio() {
 
           <div>
             {/* All levels stay mounted, so switching between them keeps each one's circuit. */}
+            <div hidden={level !== "silicon"}><SiliconLevel pro={pro} /></div>
             <div hidden={level !== "circuit"}><CircuitLevel lesson={forLevel("circuit")} pro={pro} /></div>
             <div hidden={level !== "logic"}><LogicLevel lesson={forLevel("logic")} pro={pro} /></div>
             <div hidden={level !== "arch"}>
