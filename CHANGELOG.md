@@ -7,6 +7,11 @@ with each release. Results are only comparable within one protocol version.
 ## [Unreleased]
 
 ### Added
+- **Schematic editor.** Draw transistor circuits with standard symbols (sky130 NMOS and PMOS, resistors, capacitors,
+  sources, rails, labels, probes), wire them pin to pin, and simulate them on sky130 in ngspice: waveforms at the
+  probes, operating-point voltages on the schematic, DC sweeps, corners, temperature and Monte Carlo chips. The
+  netlist is built only from checked numbers and names. In Chip Studio (Transistors → Draw a circuit, now linkable as
+  `#/hardware?level=silicon`) and in a hardware project's memory blocks. API `/api/schematic`.
 - **Synthesis onto sky130 cells.** Verilog (a multiplier, a MAC unit, dot products, or your own) synthesized with Yosys
   onto the sky130 standard cells: cells, area, critical path and maximum clock, and a gate-level check of the netlist
   against the arithmetic in Icarus Verilog. Compares a dot product with programmable weights against the same one with

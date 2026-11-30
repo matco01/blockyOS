@@ -13,6 +13,7 @@ import { si } from "./ArchLevel";
 import CircuitLevel from "./CircuitLevel";
 import LogicLevel from "./LogicLevel";
 import RtlLevel from "./RtlLevel";
+import SchematicEditor from "./SchematicEditor";
 import SiliconLevel from "./SiliconLevel";
 import "./hwproject.css";
 
@@ -90,6 +91,7 @@ export default function HardwareCanvas({ pid, designs, pro, onSaved }: { pid: nu
   const [dive, setDive] = useState<string | null>(null);
   const [arrayView, setArrayView] = useState<"cells" | "crossbar">("cells");
   const [computeView, setComputeView] = useState<"synth" | "gates">("synth");
+  const [memView, setMemView] = useState<"study" | "draw">("study");
   const [saveForm, setSaveForm] = useState<{ name: string; note: string; parent: number | null } | null>(null);
   const [msg, setMsg] = useState("");
   const [pending, setPending] = useState<{ from: { block: string; port: string }; x: number; y: number } | null>(null);
@@ -234,7 +236,15 @@ export default function HardwareCanvas({ pid, designs, pro, onSaved }: { pid: nu
           <ChevronRight aria-hidden /><span>{diveBlock.type === "memory" ? "Cells (transistors, sky130)" : diveBlock.type === "array" ? "Cells and circuit (ngspice)" : diveBlock.type === "adc" ? "SAR converter (transistors, sky130)" : "Logic on sky130 cells"}</span>
         </nav>
         {diveBlock.type === "memory" && (
-          <SiliconLevel pro={pro} circuits={["sram", "inverter"]} target={diveBlock.label} onApply={(x) => setParams(diveBlock.id, x)} />
+          <>
+            <div className="seg" role="tablist">
+              <button role="tab" aria-selected={memView === "study"} className={memView === "study" ? "on" : ""} onClick={() => setMemView("study")}>SRAM column study</button>
+              <button role="tab" aria-selected={memView === "draw"} className={memView === "draw" ? "on" : ""} onClick={() => setMemView("draw")}>Draw your own circuit</button>
+            </div>
+            {memView === "study"
+              ? <SiliconLevel pro={pro} circuits={["sram", "inverter"]} target={diveBlock.label} onApply={(x) => setParams(diveBlock.id, x)} />
+              : <SchematicEditor pro={pro} />}
+          </>
         )}
         {diveBlock.type === "array" && (
           <>

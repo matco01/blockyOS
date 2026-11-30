@@ -49,6 +49,31 @@ in the circuit.
   (weights fixed by the seed); optionally a new chip (mismatch). The energy per MAC and read time can be applied to the
   canvas Array block (DAC and ADC are their own blocks).
 
+## Schematic editor (built; the start of the canvas redesign)
+
+Feedback on the block canvas: it looked like Scratch, an abstraction rather than a picture of the real thing. The
+canvas is being rebuilt as a real schematic editor (KiCad-style symbols and pins) at every level, with a research loop
+around it. Plan: (1) the transistor-level editor, built; (2) the chip level as IC symbols with pins, diving into a
+part's own editable schematic; (3) the research loop: a question, variants, sweeps over chips with confidence
+intervals, checks against published values, exportable figures; KiCad import and export.
+
+**Built:** `frontend/src/SchematicEditor.tsx`, `backend/app/schematic.py`, API `/api/schematic`. In Chip Studio
+(Transistors → Draw a circuit) and in a hardware project's canvas (Memory → Draw your own circuit).
+
+- Symbols: sky130 1.8 V NMOS and PMOS (width, length), resistor, capacitor, voltage source (DC, pulse, sine), current
+  source, ground, supply rail, net label, probe. Place, rotate (R), move, wire with L-shaped routing (W), delete,
+  pan and zoom on a grid; junction dots where wires meet.
+- Connectivity: pins and wire points that touch are one net; a wire end on another wire's segment joins it; labels
+  and rails with the same name are one net; ground is node 0. Bodies: NMOS to ground, PMOS to the supply rail.
+- Simulation: transient, operating point, or a DC sweep of a source; corner, temperature, Monte Carlo chips with the
+  kit's mismatch (every chip a trace). Probe waveforms with a crosshair readout; at the operating point the voltages
+  are written on the schematic and the spread over chips is tabulated; energy drawn from the DC supplies.
+- **Safety:** ngspice can run shell commands from a netlist, so the netlist is built only from checked numbers and
+  names (letters, digits, underscore); nothing typed reaches it as text (tests try injecting through a label and a
+  width).
+- Templates: inverter, inverter chain, RC low-pass, current mirror. Tests: the drawn inverter inverts, the RC reaches
+  1 − 1/e at one time constant, T junctions and labels connect.
+
 ## A real model on the drawn chip (built)
 
 *Run a real model on this chip* (canvas side panel, `POST /api/hwprojects/{id}/canvas/run-model`) turns the drawing

@@ -251,6 +251,50 @@ span.arch-ok::before, span.arch-bad::before { content: none; }
 .rtl-ok { width: 18px; height: 18px; color: var(--success); vertical-align: -2px; }
 .rtl-ico { width: 13px; height: 13px; vertical-align: -2px; }
 .si-inline { display: flex; flex-direction: column; gap: 5px; font-size: 12.5px; color: var(--text-2); max-width: 260px; margin: 6px 0; }
+/* schematic editor */
+.sx { display: flex; flex-direction: column; gap: 12px; width: 100%; align-self: stretch; }
+.sx-bar { display: flex; gap: 10px 16px; justify-content: space-between; align-items: center; flex-wrap: wrap; width: 100%; }
+.sx-tools { display: flex; gap: 3px; flex-wrap: wrap; padding: 3px; border-radius: 12px; background: var(--surface); box-shadow: var(--shadow-hair); }
+.sx-tools button { width: 38px; height: 38px; border-radius: 9px; display: grid; place-items: center; color: var(--text-2); background: transparent; box-shadow: none; padding: 0; }
+.sx-tools button svg { width: 20px; height: 20px; }
+.sx-tools button:hover { background: var(--hover); color: var(--text); }
+.sx-tools button.on { background: var(--accent-soft); color: var(--accent); }
+.sx-tools .sx-icon { width: 30px; height: 30px; }
+.sx-sep { width: 1px; background: var(--hairline); margin: 6px 3px; }
+.sx-body { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: 12px; height: calc(100vh - 330px); min-height: 520px; }
+.sx-canvas { position: relative; overflow: hidden; border-radius: var(--r-card); background-color: var(--sc-paper); box-shadow: var(--shadow-card);
+  background-image: radial-gradient(var(--sc-grid) 1.1px, transparent 1.3px); touch-action: none; user-select: none; cursor: default;
+  --sc-paper: #f6f5ef; --sc-grid: rgba(60, 60, 40, 0.18); --sc-ink: #8a2a2a; --sc-wire: #1f6f43; --sc-text: #2b4a6b; }
+@media (prefers-color-scheme: dark) { :root:where(:not([data-theme="light"])) .sx-canvas { --sc-paper: #16171b; --sc-grid: rgba(255, 255, 255, 0.09); --sc-ink: #e5837a; --sc-wire: #5cc98a; --sc-text: #8fb8e0; } }
+:root[data-theme="dark"] .sx-canvas { --sc-paper: #16171b; --sc-grid: rgba(255, 255, 255, 0.09); --sc-ink: #e5837a; --sc-wire: #5cc98a; --sc-text: #8fb8e0; }
+.sx-canvas.tool-wire, .sx-canvas.tool-place { cursor: crosshair; }
+.sx-svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.sx-sym line, .sx-sym polyline, .sx-sym path, .sx-sym circle { stroke: var(--sc-ink); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.sx-sym .sx-thick { stroke-width: 3.2; }
+.sx-sym .sx-channel { stroke-width: 3; }
+.sx-sym .sx-hollow { fill: var(--sc-paper); }
+.sx-sym .sx-fill { fill: var(--sc-ink); stroke: none; }
+.sx-sym .sx-label { fill: var(--sc-paper); }
+.sx-pm { fill: var(--sc-ink); font-size: 13px; font-weight: 700; }
+.sx-icon .sx-sym line, .sx-icon .sx-sym polyline, .sx-icon .sx-sym path, .sx-icon .sx-sym circle { stroke: currentColor; stroke-width: 4; }
+.sx-icon .sx-sym .sx-fill { fill: currentColor; }
+.sx-icon .sx-sym .sx-hollow, .sx-icon .sx-sym .sx-label { fill: none; }
+.sx-icon .sx-pm { fill: currentColor; font-size: 22px; }
+.sx-wire { fill: none; stroke: var(--sc-wire); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.sx-wire.sel { stroke-width: 4; stroke: var(--accent); }
+.sx-wire.draft { stroke-dasharray: 5 4; stroke: var(--accent); }
+.sx-junction { fill: var(--sc-wire); }
+.sx-pin { fill: var(--sc-paper); stroke: var(--sc-ink); stroke-width: 1.2; }
+.sel .sx-sym line, .sel .sx-sym polyline, .sel .sx-sym path, .sel .sx-sym circle { stroke: var(--accent); }
+.sx-ghost { opacity: 0.45; pointer-events: none; }
+.sx-txt { font-size: 11px; fill: var(--sc-text); font-family: var(--mono); pointer-events: none; }
+.sx-net { font-weight: 600; }
+.sx-value { font-size: 12px; font-weight: 700; fill: var(--text); paint-order: stroke; stroke: var(--sc-paper); stroke-width: 3px; font-family: var(--mono); }
+.sx-probe-dot { fill: var(--accent); stroke: var(--sc-paper); stroke-width: 2.5; }
+.sx-icon .sx-probe-dot { fill: currentColor; stroke: none; }
+.sx-chart { width: 100%; height: auto; display: block; }
+.sx-waves .arch-legend { margin-top: 0; }
+@media (max-width: 900px) { .sx-body { grid-template-columns: minmax(0, 1fr); height: auto; } .sx-canvas { height: 65vh; } }
 .si-netlist pre { max-height: 300px; overflow: auto; font-size: 11.5px; background: var(--surface-2); padding: 10px; border-radius: 10px; }
 @media (max-width: 900px) { .si-grid { grid-template-columns: minmax(0, 1fr); } }
 .page-inner.wide.hwp-full { max-width: none; }

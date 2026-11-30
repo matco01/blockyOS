@@ -3,9 +3,10 @@
  * Circuit level (a crossbar simulated with ngspice), logic level (gates, in the browser) and chip level (the hardware
  * lab: a real model on a simulated chip). Guided mode adds lessons; Researcher mode adds every setting, data and exports.
  */
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Atom, Binary, CircuitBoard, Cpu, Network, Waves, Zap } from "lucide-react";
 import RtlLevel from "./RtlLevel";
+import SchematicEditor from "./SchematicEditor";
 import SiliconLevel from "./SiliconLevel";
 import ArchLevel from "./ArchLevel";
 import CircuitLevel from "./CircuitLevel";
@@ -104,10 +105,29 @@ The model reads real text on the chip and on exact hardware. Blocky reports how 
   },
 ];
 
+/** Transistors: draw your own circuit, or run the ready-made studies (SRAM, 1T1R, SAR ADC, inverter). */
+function TransistorLevel({ pro }: { pro: boolean }) {
+  const [view, setView] = useState<"draw" | "studies">("draw");
+  return (
+    <div className="si">
+      <div className="seg" role="tablist">
+        <button role="tab" aria-selected={view === "draw"} className={view === "draw" ? "on" : ""} onClick={() => setView("draw")}>Draw a circuit</button>
+        <button role="tab" aria-selected={view === "studies"} className={view === "studies" ? "on" : ""} onClick={() => setView("studies")}>Ready-made studies</button>
+      </div>
+      {view === "draw" ? <SchematicEditor pro={pro} /> : <SiliconLevel pro={pro} />}
+    </div>
+  );
+}
+
 export default function ChipStudio() {
   const pro = useMode() === "pro";
   const [level, setLevel] = useSetting<Level>("studio.level", "circuit");
   const [lessonId, setLessonId] = useSetting<string>("studio.lesson", LESSONS[0].id);
+  // A link can open a level directly: #/hardware?level=silicon
+  useEffect(() => {
+    const want = new URLSearchParams(window.location.hash.split("?")[1] ?? "").get("level");
+    if (want && LEVELS.some((l) => l.id === want)) setLevel(want as Level);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const [nonce, setNonce] = useState(0);
   const base = LESSONS.find((l) => l.id === lessonId) ?? LESSONS[0];
   // The nonce makes a lesson re-apply its circuit when it is clicked again.
@@ -149,7 +169,7 @@ export default function ChipStudio() {
 
           <div>
             {/* All levels stay mounted, so switching between them keeps each one's circuit. */}
-            <div hidden={level !== "silicon"}><SiliconLevel pro={pro} /></div>
+            <div hidden={level !== "silicon"}><TransistorLevel pro={pro} /></div>
             <div hidden={level !== "circuit"}><CircuitLevel lesson={forLevel("circuit")} pro={pro} /></div>
             <div hidden={level !== "logic"}><LogicLevel lesson={forLevel("logic")} pro={pro} /></div>
             <div hidden={level !== "synth"}><RtlLevel pro={pro} /></div>
