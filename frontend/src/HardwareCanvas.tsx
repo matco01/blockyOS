@@ -12,6 +12,7 @@ import { api, ArchPresets, CanvasBlock, CanvasBlockType, CanvasEval, CanvasGraph
 import { si } from "./ArchLevel";
 import CircuitLevel from "./CircuitLevel";
 import LogicLevel from "./LogicLevel";
+import RtlLevel from "./RtlLevel";
 import SiliconLevel from "./SiliconLevel";
 import "./hwproject.css";
 
@@ -88,6 +89,7 @@ export default function HardwareCanvas({ pid, designs, pro, onSaved }: { pid: nu
   const [local, setLocal] = useState<{ file: string; name?: string }[]>([]);
   const [dive, setDive] = useState<string | null>(null);
   const [arrayView, setArrayView] = useState<"cells" | "crossbar">("cells");
+  const [computeView, setComputeView] = useState<"synth" | "gates">("synth");
   const [saveForm, setSaveForm] = useState<{ name: string; note: string; parent: number | null } | null>(null);
   const [msg, setMsg] = useState("");
   const [pending, setPending] = useState<{ from: { block: string; port: string }; x: number; y: number } | null>(null);
@@ -229,7 +231,7 @@ export default function HardwareCanvas({ pid, designs, pro, onSaved }: { pid: nu
         <nav className="hc-crumbs" aria-label="Level">
           <button className="btn ghost" onClick={() => setDive(null)}><ArrowLeft /> Chip</button>
           <ChevronRight aria-hidden /><b>{diveBlock.label || TYPES[diveBlock.type].name}</b>
-          <ChevronRight aria-hidden /><span>{diveBlock.type === "memory" ? "Cells (transistors, sky130)" : diveBlock.type === "array" ? "Cells and circuit (ngspice)" : diveBlock.type === "adc" ? "SAR converter (transistors, sky130)" : "Gates"}</span>
+          <ChevronRight aria-hidden /><span>{diveBlock.type === "memory" ? "Cells (transistors, sky130)" : diveBlock.type === "array" ? "Cells and circuit (ngspice)" : diveBlock.type === "adc" ? "SAR converter (transistors, sky130)" : "Logic on sky130 cells"}</span>
         </nav>
         {diveBlock.type === "memory" && (
           <SiliconLevel pro={pro} circuits={["sram", "inverter"]} target={diveBlock.label} onApply={(x) => setParams(diveBlock.id, x)} />
@@ -245,7 +247,17 @@ export default function HardwareCanvas({ pid, designs, pro, onSaved }: { pid: nu
               : <div className="cs"><CircuitLevel lesson={null} pro={pro} /></div>}
           </>
         )}
-        {diveBlock.type === "compute" && <div className="cs"><LogicLevel lesson={null} pro={pro} /></div>}
+        {diveBlock.type === "compute" && (
+          <>
+            <div className="seg" role="tablist">
+              <button role="tab" aria-selected={computeView === "synth"} className={computeView === "synth" ? "on" : ""} onClick={() => setComputeView("synth")}>Synthesized on sky130 cells</button>
+              <button role="tab" aria-selected={computeView === "gates"} className={computeView === "gates" ? "on" : ""} onClick={() => setComputeView("gates")}>Gates, step by step</button>
+            </div>
+            {computeView === "synth"
+              ? <RtlLevel pro={pro} target={diveBlock.label} onApply={(x) => setParams(diveBlock.id, x)} />
+              : <div className="cs"><LogicLevel lesson={null} pro={pro} /></div>}
+          </>
+        )}
         {diveBlock.type === "adc" && <SiliconLevel pro={pro} circuits={["sar"]} target={diveBlock.label} onApply={(x) => setParams(diveBlock.id, x)} />}
       </div>
     );

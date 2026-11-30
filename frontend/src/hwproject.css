@@ -240,6 +240,17 @@ span.arch-ok::before, span.arch-bad::before { content: none; }
 .si-bf-frame { fill: none; stroke: var(--hairline); stroke-width: 1; }
 .si-bf-a { fill: none; stroke: var(--series-1); stroke-width: 2; }
 .si-bf-b { fill: none; stroke: var(--series-2); stroke-width: 2; }
+.rtl-two { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; margin-top: 10px; }
+.rtl-two h4 { margin: 0 0 6px; font-size: 13.5px; }
+.rtl-cells { display: grid; gap: 4px; margin: 12px 0 8px; font-size: 12px; }
+.rtl-cell { display: grid; grid-template-columns: 110px minmax(0, 1fr) 56px; gap: 8px; align-items: center; }
+.rtl-cell span { color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); }
+.rtl-cell i { display: block; height: 8px; border-radius: 0 4px 4px 0; background: var(--series-1); min-width: 2px; }
+.rtl-cell b { text-align: right; font-weight: 500; font-variant-numeric: tabular-nums; }
+.rtl-src { max-height: 280px; overflow: auto; font-size: 11.5px; background: var(--surface-2); padding: 10px; border-radius: 10px; }
+.rtl-ok { width: 18px; height: 18px; color: var(--success); vertical-align: -2px; }
+.rtl-ico { width: 13px; height: 13px; vertical-align: -2px; }
+.si-inline { display: flex; flex-direction: column; gap: 5px; font-size: 12.5px; color: var(--text-2); max-width: 260px; margin: 6px 0; }
 .si-netlist pre { max-height: 300px; overflow: auto; font-size: 11.5px; background: var(--surface-2); padding: 10px; border-radius: 10px; }
 @media (max-width: 900px) { .si-grid { grid-template-columns: minmax(0, 1fr); } }
 .page-inner.wide.hwp-full { max-width: none; }

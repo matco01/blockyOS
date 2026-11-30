@@ -565,6 +565,9 @@ export const api = {
   hwCanvasRunModel: (pid: number, body: { graph: CanvasGraph; checkpoint: string; trials: number; chunks: number }) =>
     json<{ job_id: number; run_id: number; chip: Record<string, unknown> }>(`/api/hwprojects/${pid}/canvas/run-model`, send("POST", body)),
   hwDesignCanvas: (pid: number, did: number) => json<CanvasGraph>(`/api/hwprojects/${pid}/designs/${did}/canvas`),
+  rtlStatus: () => json<{ ready: boolean; install: string | null; openroad: string | null; yosys: string | null; iverilog: string | null }>("/api/rtl/status"),
+  rtlSynthesize: (body: unknown) => json<unknown>("/api/rtl/synthesize", send("POST", body)),
+  rtlCompareDot: (body: unknown) => json<unknown>("/api/rtl/compare-dot", send("POST", body)),
   siliconStatus: () => json<SiStatus>("/api/silicon/status"),
   siliconRun: (body: unknown) => json<SiResult>("/api/silicon/run", send("POST", body)),
   siliconSweep: (body: unknown) => json<{ vary: string; label: string; points: { x: number | string; results: SiResult["results"]; memory_block?: SiResult["memory_block"] }[] }>("/api/silicon/sweep", send("POST", body)),

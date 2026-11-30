@@ -7,6 +7,11 @@ with each release. Results are only comparable within one protocol version.
 ## [Unreleased]
 
 ### Added
+- **Synthesis onto sky130 cells.** Verilog (a multiplier, a MAC unit, dot products, or your own) synthesized with Yosys
+  onto the sky130 standard cells: cells, area, critical path and maximum clock, and a gate-level check of the netlist
+  against the arithmetic in Icarus Verilog. Compares a dot product with programmable weights against the same one with
+  its weights built into the logic (a model in silicon: about a third of the area for 8 inputs). A Chip Studio level;
+  the canvas Compute block dives into it and takes a MAC unit's throughput. API `/api/rtl`.
 - **SAR ADC on sky130.** A StrongARM comparator simulated transistor by transistor (energy, decision time, each chip's
   offset under mismatch) with an exact charge-redistribution model of the capacitor DAC (mismatch, kT/C noise): ENOB
   from a sine test, energy per conversion, speed and Walden FoM per chip. The canvas ADC block dives into it and takes

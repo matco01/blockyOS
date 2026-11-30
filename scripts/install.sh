@@ -21,7 +21,7 @@ chown -R blocky:blocky "$PREFIX/models" "$PREFIX/data" "$PREFIX/engines" "$PREFI
 echo "==> System packages"
 # bubblewrap = sandbox for running model-written code in the coding tests (no network, read-only).
 # python3-numpy: used by HumanEval+/MBPP+ test scripts inside the sandbox.
-DEBIAN_FRONTEND=noninteractive apt-get install -y -qq build-essential cmake git curl python3-venv libcurl4-openssl-dev bubblewrap python3-numpy ngspice >/dev/null
+DEBIAN_FRONTEND=noninteractive apt-get install -y -qq build-essential cmake git curl python3-venv libcurl4-openssl-dev bubblewrap python3-numpy ngspice yosys iverilog >/dev/null
 
 echo "==> llama.cpp"
 if [[ ! -x "$PREFIX/llama.cpp/bin/llama-server" ]]; then
@@ -58,11 +58,15 @@ python3 -c 'import sys; sys.exit(sys.version_info < (3, 12))' || {
 [[ -d "$PREFIX/venv" ]] || python3 -m venv "$PREFIX/venv"
 "$PREFIX/venv/bin/pip" install -q -r "$REPO_DIR/backend/requirements.txt"
 
-echo "==> SkyWater sky130 transistor models (Chip Studio's silicon level; about 200 MB, skipped if offline)"
-# Only the primitive device library (sky130_fd_pr): the transistor models ngspice needs. Pinned version, open (Apache 2.0).
+echo "==> SkyWater sky130 process kit (Chip Studio's silicon and synthesis levels; about 900 MB, skipped if offline)"
+# The primitive devices (sky130_fd_pr: transistor models for ngspice) and the high-density standard cells
+# (sky130_fd_sc_hd: liberty timing, cell models and layouts for Yosys). Pinned version, open (Apache 2.0).
 SKY130_VERSION=c6d73a35f524070e85faff4a6a9eef49553ebc2b
-if [[ ! -f "$PREFIX/pdks/sky130A/libs.tech/ngspice/all.spice" ]]; then
-  "$PREFIX/venv/bin/pip" install -q volare     && "$PREFIX/venv/bin/volare" enable --pdk sky130 --pdk-root "$PREFIX/pdks" "$SKY130_VERSION" -l sky130_fd_pr >/dev/null     && chown -R blocky:blocky "$PREFIX/pdks"     || echo "    (sky130 not installed: the silicon level will say how to add it later)"
+if [[ ! -f "$PREFIX/pdks/sky130A/libs.ref/sky130_fd_sc_hd/lib/sky130_fd_sc_hd__tt_025C_1v80.lib" ]]; then
+  "$PREFIX/venv/bin/pip" install -q volare \
+    && "$PREFIX/venv/bin/volare" enable --pdk sky130 --pdk-root "$PREFIX/pdks" "$SKY130_VERSION" -l sky130_fd_pr -l sky130_fd_sc_hd >/dev/null \
+    && chown -R blocky:blocky "$PREFIX/pdks" \
+    || echo "    (sky130 not installed: the silicon level will say how to add it later)"
 fi
 
 echo "==> Permissions"

@@ -285,12 +285,29 @@ speculative decoding; sparsity and MoE routing (MoE planned: experts read per to
   with the run as their source.
 - Later: a schematic editor (parts dragged and wired), already listed under *Next* in CHIP_STUDIO.md.
 
-## Stage 3: logic → layout (outline)
+## Stage 3: logic → layout (synthesis built; placement and routing to do)
 
-- Blocks: the existing adders and multipliers, a MAC unit with accumulator, a small systolic array tile, user Verilog.
-- Yosys synthesis to sky130 standard cells (real cell counts), OpenROAD place and route (OpenROAD-flow-scripts): area,
-  worst slack and max clock, power with switching activity from simulation (the existing activity estimate, then
-  Icarus/Verilator traces).
+**Built** (`backend/app/rtl.py`, `frontend/src/RtlLevel.tsx`, API `/api/rtl`; Chip Studio's *Synthesis* level; the
+canvas Compute block dives into it):
+
+- Designs: a multiplier, a signed MAC unit (accumulator of 2·bits + 8), a dot product with programmable weights, the
+  same dot product with its weights built into the logic, or your own Verilog.
+- Yosys synthesis onto `sky130_fd_sc_hd` (typical corner, 25 °C, 1.8 V): `synth -flatten`, `dfflibmap`, ABC mapping with
+  the library (`dch; map; buffer; upsize; dnsize`), without the power-gating and delay cells ordinary flows exclude.
+  Reported: cells by type, flip-flops, cell area from the library, the critical path from ABC's static timing (`stime
+  -p`) with the library's delay tables, and the maximum clock it implies (logic only: no wires, no clock tree).
+- **Gate-level check:** Icarus Verilog simulates the synthesized netlist with the library's own cell models against the
+  behavioural Verilog on 400 random input vectors (the MAC: a random stream, compared after every clock).
+- **Model in silicon (stage 6, first step):** `compare-dot` synthesizes the same dot product programmable and with the
+  weights built in. First results (8-bit numbers): 8 inputs → 34 % of the area, 16 inputs → 40 %, at a 1.1× longer
+  critical path; both pass the gate-level check.
+- A MAC unit's area and maximum clock apply to the canvas Compute block as throughput: the units that fit in a chosen
+  silicon area × the clock.
+- The installer and the image add `yosys`, `iverilog` and the `sky130_fd_sc_hd` cells (about 700 MB).
+
+**To do:** OpenROAD place and route (floorplan, placement, clock tree, routing): real area with wiring, worst slack,
+power with switching activity from simulation, and a layout viewer. OpenROAD has no Ubuntu package; its prebuilt
+releases target older Ubuntu versions, so it comes from conda-eda (litex-hub) or a source build.
 - A layout viewer (GDS rendered to the browser, layers toggleable).
 - Feeds stage 1: pJ/MAC and MAC/s per mm² for the compute fields. A block small enough could go to a shared shuttle run
   (e.g. Tiny Tapeout); Blocky prepares the files, never submits them.
