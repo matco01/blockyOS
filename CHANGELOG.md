@@ -7,6 +7,10 @@ with each release. Results are only comparable within one protocol version.
 ## [Unreleased]
 
 ### Added
+- **SAR ADC on sky130.** A StrongARM comparator simulated transistor by transistor (energy, decision time, each chip's
+  offset under mismatch) with an exact charge-redistribution model of the capacitor DAC (mismatch, kT/C noise): ENOB
+  from a sine test, energy per conversion, speed and Walden FoM per chip. The canvas ADC block dives into it and takes
+  its bits and energy. At most four ngspice processes run at once (`BLOCKY_NGSPICE_PARALLEL`).
 - **A real model on the chip you drew.** The canvas turns its drawing into a hardware lab chip (array rows as tiles, the
   array's devices and age, the converters' bits, the 1T1R column's measured gain error and spread; or the Compute
   block's number formats) and runs a model checkpoint through it, filed into the project. The hardware lab's analog

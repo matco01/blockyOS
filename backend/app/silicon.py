@@ -17,6 +17,7 @@ import shutil
 import statistics
 import subprocess
 import tempfile
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -29,6 +30,9 @@ W_MIN = 0.42      # µm, minimum width
 DIFF_EXT = 0.29   # µm, source/drain diffusion length used for junction area and perimeter (sky130 design-rule scale)
 MAX_ROWS = 512
 MAX_TRIALS = 64
+# At most this many ngspice processes at once, across every request: on a test machine (16 threads, WSL2) four
+# ran in parallel at full speed while eight took about 30 times as long.
+_NGSPICE_SLOTS = threading.BoundedSemaphore(int(os.environ.get("BLOCKY_NGSPICE_PARALLEL", "4")))
 
 PDK_INSTALL = ("rerun the installer, or: pip install volare && volare enable --pdk sky130 --pdk-root /opt/blocky/pdks "
                "c6d73a35f524070e85faff4a6a9eef49553ebc2b -l sky130_fd_pr")
@@ -48,7 +52,7 @@ def status() -> dict:
     ok = pdk.joinpath("all.spice").is_file()
     return {"ngspice": ng, "pdk": "sky130A" if ok else None, "pdk_root": str(pdk_root()), "ready": bool(ng and ok),
             "install": None if ok else PDK_INSTALL, "corners": CORNERS,
-            "defaults": {"inverter": INV_DEFAULTS, "sram": SRAM_DEFAULTS, "1t1r": ONE_T_ONE_R_DEFAULTS}}
+            "defaults": {"inverter": INV_DEFAULTS, "sram": SRAM_DEFAULTS, "1t1r": ONE_T_ONE_R_DEFAULTS, "sar": SAR_DEFAULTS}}
 
 
 def core_library(corner: str) -> Path:
@@ -121,7 +125,8 @@ def _run(netlist: str, seed: int, timeout=120, files: tuple[str, ...] = ()) -> d
         try:
             # One thread per ngspice: trials already run in parallel, and nested threads only fight for the cores.
             env = {**os.environ, "OMP_NUM_THREADS": "1"}
-            p = subprocess.run(["ngspice", "-b", str(cir)], capture_output=True, text=True, timeout=timeout, cwd=d, env=env)
+            with _NGSPICE_SLOTS:
+                p = subprocess.run(["ngspice", "-b", str(cir)], capture_output=True, text=True, timeout=timeout, cwd=d, env=env)
         except subprocess.TimeoutExpired:
             raise RuntimeError("ngspice took too long") from None
         for name in files:
@@ -466,6 +471,171 @@ def one_t_one_r(body: dict) -> dict:
     }
 
 
+# ---------- SAR ADC: transistor-level comparator + exact capacitor DAC ----------
+
+SAR_DEFAULTS = {"corner": "tt", "temp_c": 27, "vdd": 1.8, "trials": 8, "seed": 1, "bits": 8, "w_in": 2.0, "w_latch": 1.0,
+                "cu_ff": 2.0, "cap_mismatch_pct": 0.5, "comp_noise_mv": 0.3, "t_dac_ps": 100.0, "t_sample_ps": 300.0,
+                "logic_gates_per_bit": 20}
+K_B = 1.380649e-23
+
+
+def _comparator_netlist(s: dict, w_in: float, w_l: float, vd: float, mismatch: bool) -> str:
+    """A StrongARM latch comparator (the usual SAR comparator): reset while the clock is low, decides while it is high.
+    inp − inn = vd around mid-supply. Decision 1: outp high."""
+    v = s["vdd"]
+    vcm = v / 2
+    return "\n".join(_header("StrongARM comparator", s, mismatch) + [
+        "Vdd vdd 0 {vdd}", f"Vinp inp 0 {vcm + vd / 2:.9g}", f"Vinn inn 0 {vcm - vd / 2:.9g}",
+        f"Vclk clk 0 PWL(0 0 0.5n 0 0.52n {v:g} 1.5n {v:g} 1.52n 0)",
+        _fet("tail", "tail", "clk", "0", "0", "n", 2 * w_in),
+        _fet("in1", "x", "inp", "tail", "0", "n", w_in), _fet("in2", "y", "inn", "tail", "0", "n", w_in),
+        _fet("n1", "outn", "outp", "x", "0", "n", w_l), _fet("n2", "outp", "outn", "y", "0", "n", w_l),
+        _fet("p1", "outn", "outp", "vdd", "vdd", "p", w_l), _fet("p2", "outp", "outn", "vdd", "vdd", "p", w_l),
+        _fet("r1", "outn", "clk", "vdd", "vdd", "p", w_l), _fet("r2", "outp", "clk", "vdd", "vdd", "p", w_l),
+        _fet("r3", "x", "clk", "vdd", "vdd", "p", w_l), _fet("r4", "y", "clk", "vdd", "vdd", "p", w_l),
+        "Cop outp 0 2f", "Con outn 0 2f",
+        "Bd d 0 V=v(outp)-v(outn)",
+        ".tran 2p 2.2n",
+        ".control", "set rndseed={SEED}", "run",
+        f"meas tran t_dec trig v(clk) val={v / 2:g} rise=1 targ v(d) val={0.8 * v:g} cross=1",
+        f"meas tran t_dec_n trig v(clk) val={v / 2:g} rise=1 targ v(d) val={-0.8 * v:g} cross=1",
+        "meas tran d_final find v(d) at=1.45n",
+        "meas tran q_cycle integ i(Vdd) from=0 to=2.2n",
+        ".endc", ".end"])
+
+
+def _offset(s: dict, w_in: float, w_l: float, seed: int) -> float:
+    """The input offset of one manufactured comparator: bisect the input difference until the decision flips."""
+    lo, hi = -0.06, 0.06
+    for _ in range(11):
+        mid = (lo + hi) / 2
+        r = _run(_comparator_netlist(s, w_in, w_l, mid, True), seed)
+        if r.get("d_final", 0) > 0:
+            hi = mid
+        else:
+            lo = mid
+    return (lo + hi) / 2
+
+
+def _sar_chip(bits: int, vref: float, cu: float, mism: float, offset: float, noise: float, kt_c: float, rng) -> dict:
+    """One manufactured SAR ADC, converting a sine test signal. Charge redistribution with ideal switches: top plate
+    sampled at 0 V with the bottom plates at Vin, then each bit's capacitor switches to Vref; the top plate charge is
+    conserved, so Vx = −Vin + Σ C_i·V_i / C_total, and the comparator keeps a bit when Vx (+ offset, + noise) < 0. The
+    energy drawn from Vref at each step is Vref × the charge it delivers. Returns ENOB (after removing gain and offset,
+    as a calibration would) and the mean CDAC energy per conversion."""
+    # Capacitor i is 2^i unit capacitors, each with its own mismatch; plus a dummy unit cap (always at 0).
+    caps = [sum(cu * (1 + mism * rng.gauss(0, 1)) for _ in range(2 ** i)) for i in range(bits)]
+    dummy = cu * (1 + mism * rng.gauss(0, 1))
+    ctot = sum(caps) + dummy
+    m = 2048
+    cycles = 67  # coprime with m: coherent sampling, every code exercised
+    amp, mid = 0.49 * vref, vref / 2
+    xs = [mid + amp * math.sin(2 * math.pi * cycles * k / m) for k in range(m)]
+    codes, energies = [], []
+
+    def top(vin_s, st):
+        return -vin_s + vref * sum(caps[i] for i in range(bits) if st[i]) / ctot
+
+    def drawn(before, vx0, after, vx1):
+        """Energy from Vref for one switching event: Vref × the change of bottom-plate charge on every capacitor
+        connected to Vref after the event (a capacitor that just joined Vref started from ground)."""
+        return vref * sum(caps[i] * ((vref - vx1) - (vref * before[i] - vx0)) for i in range(bits) if after[i])
+
+    for vin in xs:
+        vin_s = vin + kt_c * rng.gauss(0, 1)          # sampled with kT/C noise
+        state = [0] * bits                            # bottom plates: 0 = ground, 1 = Vref
+        vx = -vin_s
+        e = 0.0
+        code = 0
+        for b in reversed(range(bits)):
+            new = state.copy()
+            new[b] = 1
+            vx_new = top(vin_s, new)
+            e += drawn(state, vx, new, vx_new)
+            if (vx_new + offset + noise * rng.gauss(0, 1)) < 0:
+                state, vx, code = new, vx_new, code | (1 << b)
+            else:
+                # The capacitor goes back to ground; the ones still on Vref see the top plate move again.
+                vx_back = top(vin_s, state)
+                e += drawn(new, vx_new, state, vx_back)
+                vx = vx_back
+        codes.append(code)
+        energies.append(e)
+    # Fit code = a·vin + b (calibration removes gain and offset), then SNDR from the residual.
+    n = len(xs)
+    mx, my = sum(xs) / n, sum(codes) / n
+    sxx = sum((x - mx) ** 2 for x in xs)
+    a = sum((x - mx) * (c - my) for x, c in zip(xs, codes)) / sxx
+    resid = [c - (my + a * (x - mx)) for x, c in zip(xs, codes)]
+    p_sig = (a * amp) ** 2 / 2
+    p_err = sum(r * r for r in resid) / n
+    sndr = 10 * math.log10(p_sig / p_err) if p_err > 0 else 6.02 * bits + 1.76 + 20
+    return {"enob": (sndr - 1.76) / 6.02, "sndr_db": sndr, "cdac_energy_j": sum(energies) / n, "c_total_f": ctot,
+            "gain_error": a * vref / (2 ** bits) - 1}
+
+
+def sar_adc(body: dict) -> dict:
+    """A successive-approximation ADC. Transistor level (sky130, ngspice): the comparator's energy per decision, its
+    decision time at a 1-LSB input, and each manufactured chip's input offset (Monte Carlo mismatch, by bisection).
+    Exact charge-redistribution model: the capacitor DAC's energy and linearity with capacitor mismatch, kT/C sampling
+    noise and comparator noise. SAR logic energy is estimated from a sky130 inverter's switching energy.
+    Reported per chip: ENOB from a sine test; energy per conversion; conversion time; Walden figure of merit."""
+    import random
+    s = _common(body, SAR_DEFAULTS)
+    bits = int(_num(body, "bits", 2, 12, SAR_DEFAULTS["bits"]))
+    w_in = _num(body, "w_in", W_MIN, 20, SAR_DEFAULTS["w_in"])
+    w_l = _num(body, "w_latch", W_MIN, 20, SAR_DEFAULTS["w_latch"])
+    cu = _num(body, "cu_ff", 0.1, 100, SAR_DEFAULTS["cu_ff"]) * 1e-15
+    mism = _num(body, "cap_mismatch_pct", 0, 10, SAR_DEFAULTS["cap_mismatch_pct"]) / 100
+    noise = _num(body, "comp_noise_mv", 0, 50, SAR_DEFAULTS["comp_noise_mv"]) / 1000
+    t_dac = _num(body, "t_dac_ps", 1, 10000, SAR_DEFAULTS["t_dac_ps"]) * 1e-12
+    t_samp = _num(body, "t_sample_ps", 1, 100000, SAR_DEFAULTS["t_sample_ps"]) * 1e-12
+    gates = int(_num(body, "logic_gates_per_bit", 0, 200, SAR_DEFAULTS["logic_gates_per_bit"]))
+    v = s["vdd"]
+    lsb = v / 2 ** bits
+    # Nominal comparator: energy per decision and decision time at a 1-LSB input (the slowest decision that still matters).
+    nom = _run(_comparator_netlist(s, w_in, w_l, lsb, False), s["seed"])
+    e_cmp = -nom.get("q_cycle", math.nan) * v
+    t_cmp = nom.get("t_dec", math.nan)
+    # Each chip's offset (mismatch on), in parallel.
+    seeds = [s["seed"] + k for k in range(s["trials"])]
+    with ThreadPoolExecutor(max_workers=min(len(seeds), os.cpu_count() or 4)) as ex:
+        offsets = list(ex.map(lambda sd: _offset(s, w_in, w_l, sd), seeds))
+    inv = inverter({"corner": s["corner"], "temp_c": s["temp_c"], "vdd": v, "load_ff": 1.0})
+    e_gate = inv["results"]["energy_per_cycle_j"]["mean"] or 0.0
+    rng = random.Random(s["seed"])
+    ctot_nom = cu * 2 ** bits
+    kt_c = math.sqrt(K_B * (s["temp_c"] + 273.15) / ctot_nom)
+    chips = []
+    for off in offsets:
+        r = _sar_chip(bits, v, cu, mism, off, noise, kt_c, rng)
+        r["offset_v"] = off
+        r["comparator_energy_j"] = bits * e_cmp
+        r["logic_energy_j"] = bits * gates * e_gate
+        r["energy_j"] = r["cdac_energy_j"] + r["comparator_energy_j"] + r["logic_energy_j"]
+        r["fom_j_per_step"] = r["energy_j"] / 2 ** r["enob"]
+        chips.append(r)
+    t_conv = t_samp + bits * ((t_cmp if t_cmp == t_cmp else 1e-9) + t_dac)
+    energy = _summary(chips, "energy_j")
+    enob = _summary(chips, "enob")
+    return {
+        "circuit": "sar", "settings": {**s, "bits": bits, "w_in": w_in, "w_latch": w_l, "cu_ff": cu * 1e15, "cap_mismatch_pct": mism * 100,
+                                       "comp_noise_mv": noise * 1000, "t_dac_ps": t_dac * 1e12, "t_sample_ps": t_samp * 1e12,
+                                       "logic_gates_per_bit": gates},
+        "results": {
+            "enob": enob, "sndr_db": _summary(chips, "sndr_db"), "energy_per_conversion_j": energy,
+            "cdac_energy_j": _summary(chips, "cdac_energy_j"), "comparator_energy_j": bits * e_cmp, "logic_energy_j": bits * gates * e_gate,
+            "comparator_decision_s": t_cmp, "comparator_offset_v": _summary(chips, "offset_v"),
+            "conversion_time_s": t_conv, "sample_rate_hz": 1 / t_conv, "fom_j_per_step": _summary(chips, "fom_j_per_step"),
+            "ktc_noise_v": kt_c, "lsb_v": lsb, "c_total_f": ctot_nom,
+        },
+        "adc_block": {"bits": bits, "pj_per_conversion": energy["mean"] * 1e12 if energy["mean"] else None, "enob": enob["mean"],
+                      "scope": "Comparator (transistor level), capacitor DAC (exact charge model), SAR logic (estimated from an "
+                               "inverter's energy). Not included: the input driver and the reference buffer."},
+        "trials": chips, "netlist": _comparator_netlist(s, w_in, w_l, lsb, False).replace("{SEED}", str(s["seed"])),
+    }
+
+
 def _run_print(netlist: str, seed: int) -> dict[str, float]:
     """Runs an operating-point netlist and collects `print` results (`name = value`) by name, lower case."""
     if not shutil.which("ngspice"):
@@ -474,8 +644,9 @@ def _run_print(netlist: str, seed: int) -> dict[str, float]:
         cir = Path(d) / "c.cir"
         cir.write_text(netlist.replace("{SEED}", str(seed)))
         try:
-            p = subprocess.run(["ngspice", "-b", str(cir)], capture_output=True, text=True, timeout=120, cwd=d,
-                               env={**os.environ, "OMP_NUM_THREADS": "1"})
+            with _NGSPICE_SLOTS:
+                p = subprocess.run(["ngspice", "-b", str(cir)], capture_output=True, text=True, timeout=120, cwd=d,
+                                   env={**os.environ, "OMP_NUM_THREADS": "1"})
         except subprocess.TimeoutExpired:
             raise RuntimeError("ngspice took too long") from None
     out = {}
@@ -496,13 +667,16 @@ def simulate(body: dict) -> dict:
         return sram(body)
     if kind == "1t1r":
         return one_t_one_r(body)
-    raise ValueError("circuit must be inverter, sram or 1t1r")
+    if kind == "sar":
+        return sar_adc(body)
+    raise ValueError("circuit must be inverter, sram, 1t1r or sar")
 
 
 SWEEP_KEYS = {"rows": "Rows on the bitline", "vdd": "Supply voltage (V)", "temp_c": "Temperature (°C)", "w_pd": "Pull-down width (µm)",
               "w_ax": "Access width (µm)", "w_pu": "Pull-up width (µm)", "bl_wire_ff": "Bitline wire per cell (fF)", "load_ff": "Load (fF)",
               "wn": "NMOS width (µm)", "wp": "PMOS width (µm)", "corner": "Process corner", "v_wl": "Word line voltage (V)",
-              "v_read": "Read voltage (V)", "g_max_us": "Largest conductance (µS)", "r_wire_ohm": "Wire per cell (Ω)", "w_sa": "Sense amplifier width (µm)"}
+              "v_read": "Read voltage (V)", "g_max_us": "Largest conductance (µS)", "r_wire_ohm": "Wire per cell (Ω)", "w_sa": "Sense amplifier width (µm)",
+              "bits": "ADC bits", "cu_ff": "Unit capacitor (fF)", "cap_mismatch_pct": "Unit capacitor mismatch (%)", "w_in": "Comparator input width (µm)"}
 
 
 def sweep(body: dict) -> dict:

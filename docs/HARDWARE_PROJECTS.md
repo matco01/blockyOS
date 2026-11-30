@@ -65,8 +65,34 @@ The run is filed into the project. First run on this machine (SmolLM2-135M, CPU,
 and perplexity 20.89; the analog preset with PCM devices one day after programming and a −4.7 % ± 0.6 % column error
 gave KL 0.76, 55.6 % same top token, perplexity 46.0.
 
-Next in stage 2: SAR ADC (comparator + capacitive DAC) with measured energy and effective bits for the converter
-blocks; the device models (programming noise, drift) inside the 1T1R column.
+## SAR ADC (built)
+
+`silicon.sar_adc`, circuit `sar` in `/api/silicon/run`; the canvas ADC block dives into it.
+
+- **Comparator, transistor level (sky130):** a StrongARM latch (reset while the clock is low, decides while it is
+  high). Energy per decision (supply charge over one cycle × VDD) and decision time at a 1-LSB input, nominal. Each
+  manufactured chip's input offset with the kit's mismatch models: the input difference is bisected (11 steps, ±60 mV)
+  until the decision flips, with the same seed (so the same chip) in every step.
+- **Capacitor DAC, exact charge model:** bit i is 2^i unit capacitors, each with its own mismatch (σ = the given
+  percentage), plus a dummy unit. Top plate sampled at 0 V with the bottom plates at the input (plus √(kT/C) noise of
+  the whole bank); then, from the MSB, each capacitor switches to Vref and the comparator keeps the bit when the top
+  plate is below 0 (with the chip's offset and the comparator noise). Charge on the top plate is conserved, so its
+  voltage is exact; the energy drawn from Vref at every switching event (including switching a rejected capacitor
+  back to ground) is Vref × the change in bottom-plate charge of the capacitors connected to Vref.
+- **Test:** a coherent sine (2048 samples, 67 cycles, 98 % of full scale) per chip. Gain and offset are fitted out (a
+  calibration), SNDR from the residual, ENOB = (SNDR − 1.76) / 6.02.
+- **Energy per conversion** = mean CDAC energy + bits × comparator energy + bits × gates per bit × a sky130 inverter's
+  energy per cycle (the SAR logic, an estimate). Conversion time = sampling time + bits × (decision time + DAC
+  settling). Walden FoM = energy ÷ 2^ENOB.
+- First results (tt, 27 °C, 1.8 V, 2 fF unit capacitors, 0.5 % mismatch): 8 bits → ENOB 7.95, 2.5 pJ, 296 MS/s,
+  10 fJ/step; 10 bits → ENOB 9.73, 5.7 pJ, 6.8 fJ/step. Comparator offset across chips: a few mV.
+- Tests: an ideal converter reaches its bit count, a constant offset is calibrated away, CDAC energy is exactly
+  proportional to C and to Vref², capacitor mismatch lowers ENOB.
+- Concurrency: at most four ngspice processes run at once (`BLOCKY_NGSPICE_PARALLEL`); on a 16-thread WSL2 machine
+  eight in parallel ran about 30 times slower than four.
+
+Next in stage 2: the device models (programming noise, drift) inside the 1T1R column; a current-input front end
+between the array and the ADC.
 
 ## Differences from this spec in stage 1
 

@@ -28,7 +28,7 @@ const TYPES: Record<CanvasBlockType, { name: string; icon: LucideIcon; ins: [str
   array: { name: "Crossbar arrays", icon: Grid3x3, ins: [["weights", "Weights"], ["in", "Inputs (DAC)"]], outs: [["out", "Outputs (ADC)"]],
     about: "Compute in memory: weights stored as conductances, multiplied where they sit. Double-click for the circuit." },
   dac: { name: "DAC", icon: MoveDownRight, ins: [], outs: [["out", "Voltages"]], about: "Turns digital inputs into row voltages." },
-  adc: { name: "ADC", icon: Sigma, ins: [["in", "Currents"]], outs: [], about: "Turns column currents back into numbers." },
+  adc: { name: "ADC", icon: Sigma, ins: [["in", "Currents"]], outs: [], about: "Turns column currents back into numbers. Double-click to build it from transistors." },
   note: { name: "Note", icon: StickyNote, ins: [], outs: [], about: "Your note on the canvas." },
 };
 const DEFAULTS: Record<CanvasBlockType, Record<string, unknown>> = {
@@ -229,7 +229,7 @@ export default function HardwareCanvas({ pid, designs, pro, onSaved }: { pid: nu
         <nav className="hc-crumbs" aria-label="Level">
           <button className="btn ghost" onClick={() => setDive(null)}><ArrowLeft /> Chip</button>
           <ChevronRight aria-hidden /><b>{diveBlock.label || TYPES[diveBlock.type].name}</b>
-          <ChevronRight aria-hidden /><span>{diveBlock.type === "memory" ? "Cells (transistors, sky130)" : diveBlock.type === "array" ? "Crossbar circuit (ngspice)" : "Gates"}</span>
+          <ChevronRight aria-hidden /><span>{diveBlock.type === "memory" ? "Cells (transistors, sky130)" : diveBlock.type === "array" ? "Cells and circuit (ngspice)" : diveBlock.type === "adc" ? "SAR converter (transistors, sky130)" : "Gates"}</span>
         </nav>
         {diveBlock.type === "memory" && (
           <SiliconLevel pro={pro} circuits={["sram", "inverter"]} target={diveBlock.label} onApply={(x) => setParams(diveBlock.id, x)} />
@@ -246,6 +246,7 @@ export default function HardwareCanvas({ pid, designs, pro, onSaved }: { pid: nu
           </>
         )}
         {diveBlock.type === "compute" && <div className="cs"><LogicLevel lesson={null} pro={pro} /></div>}
+        {diveBlock.type === "adc" && <SiliconLevel pro={pro} circuits={["sar"]} target={diveBlock.label} onApply={(x) => setParams(diveBlock.id, x)} />}
       </div>
     );
   }
@@ -293,7 +294,7 @@ export default function HardwareCanvas({ pid, designs, pro, onSaved }: { pid: nu
             </svg>
             {g.blocks.map((b) => (
               <BlockView key={b.id} b={b} selected={sel?.block === b.id} stats={ev?.blocks[b.id]} issues={issuesOf(b.id)} summary={summary(b, presets?.models)}
-                onDown={(e) => startBlockDrag(e, b)} onDive={() => ["memory", "array", "compute"].includes(b.type) && setDive(b.id)}
+                onDown={(e) => startBlockDrag(e, b)} onDive={() => ["memory", "array", "compute", "adc"].includes(b.type) && setDive(b.id)}
                 onNote={(text) => setParam(b.id, "text", text)}
                 onPortDown={(port, e) => { e.stopPropagation(); const w = toWorld(e.clientX, e.clientY); setPending({ from: { block: b.id, port }, x: w.x, y: w.y }); box.current?.setPointerCapture(e.pointerId); }} />
             ))}
@@ -358,6 +359,7 @@ export default function HardwareCanvas({ pid, designs, pro, onSaved }: { pid: nu
                 {selBlock.type === "memory" && <button className="btn ghost" onClick={() => setDive(selBlock.id)}><Binary /> Build its cells</button>}
                 {selBlock.type === "array" && <button className="btn ghost" onClick={() => setDive(selBlock.id)}><Waves /> Open the circuit</button>}
                 {selBlock.type === "compute" && <button className="btn ghost" onClick={() => setDive(selBlock.id)}><Binary /> Open the gates</button>}
+                {selBlock.type === "adc" && <button className="btn ghost" onClick={() => setDive(selBlock.id)}><Binary /> Build the converter</button>}
                 <button className="icon-btn danger" title="Delete this block" onClick={() => { remove({ block: selBlock.id }); setSel(null); }}><Trash2 /></button>
               </div>
             </section>

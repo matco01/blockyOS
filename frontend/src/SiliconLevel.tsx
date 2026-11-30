@@ -12,7 +12,7 @@ import { api, SiResult, SiStat, SiStatus } from "./api";
 import { si } from "./ArchLevel";
 import { LineChart } from "./ui";
 
-export type Circuit = "sram" | "1t1r" | "inverter";
+export type Circuit = "sram" | "1t1r" | "sar" | "inverter";
 type F = { key: string; label: string; step?: number; min: number; max: number; kind?: "bool" };
 const FIELDS: Record<Circuit, F[]> = {
   sram: [
@@ -37,13 +37,24 @@ const FIELDS: Record<Circuit, F[]> = {
     { key: "op_time_ns", label: "Read time (ns)", min: 0.1, max: 100000, step: 1 },
     { key: "mismatch", label: "Transistor mismatch per vector", min: 0, max: 1, kind: "bool" },
   ],
+  sar: [
+    { key: "bits", label: "Bits", min: 2, max: 12, step: 1 },
+    { key: "w_in", label: "Comparator input width (µm)", min: 0.42, max: 20, step: 0.01 },
+    { key: "w_latch", label: "Comparator latch width (µm)", min: 0.42, max: 20, step: 0.01 },
+    { key: "cu_ff", label: "Unit capacitor (fF)", min: 0.1, max: 100, step: 0.1 },
+    { key: "cap_mismatch_pct", label: "Unit capacitor mismatch (%)", min: 0, max: 10, step: 0.05 },
+    { key: "comp_noise_mv", label: "Comparator noise (mV rms)", min: 0, max: 50, step: 0.05 },
+    { key: "t_dac_ps", label: "DAC settling per bit (ps)", min: 1, max: 10000, step: 1 },
+    { key: "t_sample_ps", label: "Sampling time (ps)", min: 1, max: 100000, step: 1 },
+    { key: "logic_gates_per_bit", label: "SAR logic gates per bit", min: 0, max: 200, step: 1 },
+  ],
   inverter: [
     { key: "wn", label: "NMOS width (µm)", min: 0.42, max: 20, step: 0.01 },
     { key: "wp", label: "PMOS width (µm)", min: 0.42, max: 40, step: 0.01 },
     { key: "load_ff", label: "Load (fF)", min: 0, max: 1000, step: 0.1 },
   ],
 };
-const NAMES: Record<Circuit, string> = { sram: "SRAM column", "1t1r": "1T1R column", inverter: "Inverter" };
+const NAMES: Record<Circuit, string> = { sram: "SRAM column", "1t1r": "1T1R column", sar: "SAR ADC", inverter: "Inverter" };
 const ROW_SWEEP = [16, 32, 64, 128, 256];
 
 const stat = (s: SiStat | number | undefined, unit: string) => {
@@ -57,7 +68,7 @@ const pct = (s: SiStat | number | undefined) => {
   return `${(s.mean * 100).toFixed(2)}%${s.n > 1 ? ` ± ${((s.sd ?? 0) * 100).toFixed(2)}` : ""}`;
 };
 
-export default function SiliconLevel({ pro, circuits = ["sram", "1t1r", "inverter"], onApply, target }: {
+export default function SiliconLevel({ pro, circuits = ["sram", "1t1r", "sar", "inverter"], onApply, target }: {
   pro: boolean;
   /** Which circuits to offer, the first one open. */
   circuits?: Circuit[];
@@ -103,12 +114,15 @@ export default function SiliconLevel({ pro, circuits = ["sram", "1t1r", "inverte
     <div className="si">
       <section className="cs-chip si-head">
         <div>
-          <h2>{{ sram: "SRAM cells, transistor by transistor", "1t1r": "Compute in memory, with real transistors", inverter: "An inverter: the simplest check" }[circuit]}</h2>
+          <h2>{{ sram: "SRAM cells, transistor by transistor", "1t1r": "Compute in memory, with real transistors", sar: "An ADC: currents back into numbers", inverter: "An inverter: the simplest check" }[circuit]}</h2>
           <p className="page-sub">
             {circuit === "sram" && <>One column of a memory: <b>6-transistor cells</b> sharing a pair of bitlines, and a <b>sense amplifier</b> that turns their small
               difference into a 0 or 1, on SkyWater's open 130 nm process with the foundry's own transistor models.</>}
             {circuit === "1t1r" && <>One column of a crossbar: each weight is a memory device behind an <b>access transistor</b>. Inputs are voltages, and the
               column current should be their weighted sum. The transistors and wires resist a little, so the sum comes out smaller. This shows by how much.</>}
+            {circuit === "sar" && <>A <b>successive-approximation ADC</b>: it samples the input on a bank of capacitors, then a <b>comparator</b> decides one bit
+              at a time while capacitors switch to the reference. The comparator is simulated transistor by transistor (its energy, speed and each
+              chip's offset); the capacitor bank by exact charge conservation, with mismatch and thermal sampling noise.</>}
             {circuit === "inverter" && <>Two transistors: the building block of all digital logic. Its delay and energy on this process are a check that the models behave like the published ones.</>}
           </p>
         </div>
@@ -121,7 +135,7 @@ export default function SiliconLevel({ pro, circuits = ["sram", "1t1r", "inverte
 
       <div className="si-grid">
         <section className="cs-chip">
-          {circuit === "sram" ? <SramSchematic /> : circuit === "1t1r" ? <OneTOneRSchematic /> : <InverterSchematic />}
+          {circuit === "sram" ? <SramSchematic /> : circuit === "1t1r" ? <OneTOneRSchematic /> : circuit === "sar" ? <SarSchematic /> : <InverterSchematic />}
           <div className="si-fields">
             <label>Process corner
               <select className="field select" value={String(cfg.corner ?? "tt")} onChange={(e) => setCfg({ ...cfg, corner: e.target.value })}>
@@ -211,6 +225,39 @@ export default function SiliconLevel({ pro, circuits = ["sram", "1t1r", "inverte
                         source: `sky130 ${res.settings.corner} 1T1R column, ${res.settings.rows} rows, ${res.settings.g_max_us} µS, ${res.settings.op_time_ns} ns read` });
                       setApplied(true);
                     }}>{applied ? <><Check /> Applied to {target}</> : <>Use for {target ?? "this array"}</>}</button>
+                  )}
+                </div>
+              )}
+            </>
+          )}
+          {res && R && res.circuit === "sar" && (
+            <>
+              <div className="arch-big si-big">
+                <div><b>{(R.enob as SiStat).mean?.toFixed(2)}{(R.enob as SiStat).n > 1 ? ` ± ${(R.enob as SiStat).sd?.toFixed(2)}` : ""}</b><span>effective bits (of {String(res.settings.bits)})</span></div>
+                <div><b>{stat(R.energy_per_conversion_j, "J")}</b><span>energy per conversion</span></div>
+                <div><b>{si(R.sample_rate_hz as number, "S/s")}</b><span>conversions per second</span></div>
+                <div><b>{stat(R.fom_j_per_step, "J")}</b><span title="Walden figure of merit: energy ÷ 2^ENOB. Lower is better.">per conversion step (Walden FoM)</span></div>
+              </div>
+              <dl className="arch-dl">
+                <dt>Capacitor DAC energy</dt><dd>{stat(R.cdac_energy_j, "J")}</dd>
+                <dt>Comparator energy (all bits)</dt><dd>{stat(R.comparator_energy_j, "J")}</dd>
+                <dt title="Estimated: gates per bit × a sky130 inverter's switching energy.">SAR logic energy (estimate)</dt><dd>{stat(R.logic_energy_j, "J")}</dd>
+                <dt>Comparator decision at 1 LSB</dt><dd>{stat(R.comparator_decision_s, "s")}</dd>
+                <dt title="Each manufactured chip's input offset, from the process kit's mismatch. Calibration removes it; its spread shows how much there is to remove.">Comparator offset</dt><dd>{stat(R.comparator_offset_v, "V")}</dd>
+                <dt>1 LSB</dt><dd>{stat(R.lsb_v, "V")}</dd>
+                <dt title="Thermal noise of sampling on the capacitor bank: √(kT/C).">Sampling noise √(kT/C)</dt><dd>{stat(R.ktc_noise_v, "V")}</dd>
+                <dt>Capacitor bank</dt><dd>{stat(R.c_total_f, "F")}</dd>
+              </dl>
+              {res.adc_block?.pj_per_conversion != null && (
+                <div className="si-apply">
+                  <p><b>{res.adc_block.pj_per_conversion.toPrecision(3)} pJ</b> per {res.adc_block.bits}-bit conversion, {res.adc_block.enob.toFixed(2)} effective bits.</p>
+                  <p className="row-sub">{res.adc_block.scope}</p>
+                  {onApply && (
+                    <button className="btn" disabled={applied} onClick={() => {
+                      onApply({ bits: res.adc_block!.bits, pj_per_conversion: res.adc_block!.pj_per_conversion!,
+                        source: `sky130 ${res.settings.corner} SAR, ${res.adc_block!.bits} bits, ENOB ${res.adc_block!.enob.toFixed(2)}` });
+                      setApplied(true);
+                    }}>{applied ? <><Check /> Applied to {target}</> : <>Use for {target ?? "this ADC"}</>}</button>
                   )}
                 </div>
               )}
@@ -309,6 +356,30 @@ function OneTOneRSchematic() {
         </g>
       ))}
       <line x1={170} y1={10} x2={170} y2={140} className="si-wire dash" /><text x={150} y={8} className="si-lbl">word line</text>
+    </svg>
+  );
+}
+
+/** A SAR ADC: the capacitor bank (sampling the input, switching to the reference), the comparator and the SAR logic. */
+function SarSchematic() {
+  return (
+    <svg viewBox="0 0 320 150" className="si-schem" role="img" aria-label="Block diagram of a SAR ADC">
+      <text x={6} y={74} className="si-lbl">input</text>
+      <line x1={36} y1={70} x2={60} y2={70} className="si-wire" />
+      {[0, 1, 2, 3].map((k) => (
+        <g key={k}>
+          <line x1={66 + k * 22} y1={40} x2={66 + k * 22} y2={100} className="si-wire thin" />
+          <line x1={60 + k * 22} y1={64} x2={72 + k * 22} y2={64} className="si-dev" /><line x1={60 + k * 22} y1={70} x2={72 + k * 22} y2={70} className="si-dev" />
+        </g>
+      ))}
+      <text x={62} y={118} className="si-lbl">capacitors 8C 4C 2C C</text>
+      <line x1={60} y1={40} x2={170} y2={40} className="si-wire" />
+      <path d="M170 25 L205 40 L170 55 Z" className="si-res" /><text x={160} y={18} className="si-lbl">comparator</text>
+      <line x1={205} y1={40} x2={235} y2={40} className="si-wire" />
+      <rect x={235} y={25} width={60} height={30} rx={4} className="si-res" /><text x={244} y={44} className="si-lbl">SAR logic</text>
+      <line x1={265} y1={55} x2={265} y2={130} className="si-wire dash" /><line x1={80} y1={130} x2={265} y2={130} className="si-wire dash" />
+      <text x={110} y={144} className="si-lbl">switches each capacitor: 0 or reference</text>
+      <line x1={295} y1={40} x2={315} y2={40} className="si-wire" /><text x={286} y={18} className="si-lbl">bits</text>
     </svg>
   );
 }

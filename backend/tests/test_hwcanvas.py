@@ -3,6 +3,8 @@ import pytest
 
 from app import archlab, hwcanvas, silicon
 
+needs_sky130 = pytest.mark.skipif(not silicon.status()["ready"], reason="ngspice and the sky130 process kit are not installed")
+
 
 def wire(f, fp, t, tp):
     return {"id": f"{f}.{fp}-{t}.{tp}", "from": {"block": f, "port": fp}, "to": {"block": t, "port": tp}}
@@ -57,6 +59,30 @@ def test_problems_point_at_blocks():
         hwcanvas.to_design({"blocks": [{"id": "a", "type": "memory"}, {"id": "b", "type": "memory"}], "wires": [wire("a", "data", "b", "data")]})
 
 
+def test_sar_charge_redistribution_model():
+    import random
+    ideal = lambda bits, cu=2e-15, mism=0.0, off=0.0, vref=1.8: silicon._sar_chip(bits, vref, cu, mism, off, 0.0, 0.0, random.Random(1))  # noqa: E731
+    # A perfect converter reaches its bit count; a constant comparator offset is removed by calibration.
+    for bits in (4, 8):
+        assert ideal(bits)["enob"] == pytest.approx(bits, abs=0.1)
+    assert ideal(8, off=0.005)["enob"] == pytest.approx(ideal(8)["enob"], abs=0.05)
+    # Charge redistribution energy is exactly proportional to C and to Vref².
+    e = ideal(8)["cdac_energy_j"]
+    assert e > 0 and ideal(8, cu=4e-15)["cdac_energy_j"] == pytest.approx(2 * e, rel=1e-9)
+    assert ideal(8, vref=0.9)["cdac_energy_j"] == pytest.approx(e / 4, rel=0.02)
+    # Capacitor mismatch costs linearity: fewer effective bits.
+    assert ideal(10, mism=0.05)["enob"] < ideal(10)["enob"] - 0.3
+
+
+@needs_sky130
+def test_sar_adc_on_sky130():
+    r = silicon.sar_adc({"bits": 6, "trials": 2})
+    R = r["results"]
+    assert 5.5 < R["enob"]["mean"] <= 6.1 and R["comparator_energy_j"] > 0 and 0 < R["comparator_decision_s"] < 2e-9
+    assert R["energy_per_conversion_j"]["mean"] == pytest.approx(R["cdac_energy_j"]["mean"] + R["comparator_energy_j"] + R["logic_energy_j"])
+    assert r["adc_block"]["bits"] == 6 and r["adc_block"]["pj_per_conversion"] > 0
+
+
 def test_drawn_chip_becomes_a_hardware_lab_chip():
     # Weights in a memory: a digital chip in the Compute block's number formats.
     g = gpu_graph()
@@ -96,8 +122,6 @@ def test_canvas_api(api):
     bad = {"blocks": [{"id": "m", "type": "model"}], "wires": []}
     assert api.post(f"/api/hwprojects/{pid}/canvas/version", json={"graph": bad}).status_code == 400
 
-
-needs_sky130 = pytest.mark.skipif(not silicon.status()["ready"], reason="ngspice and the sky130 process kit are not installed")
 
 
 @needs_sky130
