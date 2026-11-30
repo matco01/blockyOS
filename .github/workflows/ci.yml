@@ -83,7 +83,7 @@ jobs:
       - name: Tests
         run: |
           set -o pipefail
-          python -m pytest -q -rfE backend/tests/test_hwsim.py 2>&1 | tee pytest.log
+          python -m pytest -q -rfE backend/tests/test_hwsim.py backend/tests/test_imprint_analog.py 2>&1 | tee pytest.log
       - name: Report failing tests as annotations
         if: failure()
         run: |

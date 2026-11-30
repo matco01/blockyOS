@@ -7,6 +7,9 @@ with each release. Results are only comparable within one protocol version.
 ## [Unreleased]
 
 ### Added
+- **Imprinted into analog, and aged.** The same network written once into crossbar conductances with the hardware
+  lab's device physics, read at ages from a minute to ten years on the same manufactured chips: PCM falls from 94 %
+  to 88 % over ten years, the digital imprint stays at 95.8 %. API `/api/imprint/analog`.
 - **An AI imprinted into a chip.** A digit classifier trained (with quantization-aware fine-tuning), built into sky130
   logic with every weight a constant, synthesized, and its gates run on every test image: 95.8 % of the digits read,
   identical to the integer network on every image, in 10 % of the area of a programmable chip holding the same

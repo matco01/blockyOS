@@ -47,3 +47,4 @@ def test_imprinted_gates_classify_like_the_arithmetic():
         pred = imprint._run_chip(net, netlist, d)
     assert res["cells"] > 50 and res["area_um2"] > 0
     assert pred == [reference(net, x) for x in net["test_x"]]
+

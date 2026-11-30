@@ -32,3 +32,14 @@ def imprint_verilog(body: dict):
         return imprint.verilog(body)
     except (ValueError, RuntimeError) as e:
         _bad(e)
+
+
+# Plain `def`: the run happens in FastAPI's thread pool.
+@router.post("/api/imprint/analog")
+def imprint_analog(body: dict):
+    """The same network imprinted into analog crossbars (device: ideal, pcm, rram16; adc_bits, dac_bits, tile_rows,
+    trials, ages in seconds, drift_compensation): accuracy over manufactured chips at each age."""
+    try:
+        return imprint.analog(body)
+    except (ValueError, RuntimeError) as e:
+        _bad(e)

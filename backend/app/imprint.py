@@ -39,7 +39,7 @@ def train(body: dict) -> dict:
     p = {"hidden": _num(body, "hidden", 4, 32, 16), "wbits": _num(body, "wbits", 2, 8, 4), "abits": _num(body, "abits", 2, 8, 4),
          "xbits": _num(body, "xbits", 2, 8, 4), "seed": _num(body, "seed", 0, 2**31 - 1, 0)}
     key = hashlib.sha256(json.dumps(p, sort_keys=True).encode()).hexdigest()[:16]
-    cache = config.DATA_DIR / "imprint" / f"net-{key}.json"
+    cache = config.DATA_DIR / "imprint" / f"net2-{key}.json"  # net2: also holds calibration images
     if cache.is_file():
         return json.loads(cache.read_text())
     if not torchlab.PY.is_file():
@@ -218,3 +218,43 @@ def job(jid: int) -> dict:
     if jid not in _jobs:
         raise ValueError("Imprint job not found")
     return _jobs[jid]
+
+
+# ---------- The same network imprinted into analog: fixed conductances that age ----------
+
+AGES = [60.0, 3600.0, 86400.0, 30 * 86400.0, 365.25 * 86400.0, 10 * 365.25 * 86400.0]
+
+
+def analog(body: dict) -> dict:
+    """The network's integer weights written once into crossbar arrays and never refreshed: accuracy over manufactured
+    chips at each age (the same chips at every age), against the digital imprint, which doesn't age."""
+    from . import hwcanvas, hwlab
+    net = train(body)
+    device = str(body.get("device", "pcm"))
+    if device not in hwcanvas.DEVICES:
+        raise ValueError(f"device must be one of {', '.join(hwcanvas.DEVICES)}")
+    adc, dac = _num(body, "adc_bits", 0, 16, 8), _num(body, "dac_bits", 0, 16, 8)
+    chip = hwlab.resolve_chip({"kind": "analog", "tile_rows": _num(body, "tile_rows", 0, 4096, 64), "dac_bits": dac, "adc_bits": adc,
+                               "adc_range": "auto" if adc else None, "drift_compensation": bool(body.get("drift_compensation", True)),
+                               **hwcanvas.DEVICES[device]})
+    trials = _num(body, "trials", 1, 50, 10)
+    ages = body.get("ages") or AGES
+    if not isinstance(ages, list) or not 1 <= len(ages) <= 12:
+        raise ValueError("ages: 1 to 12 times in seconds")
+    if not torchlab.PY.is_file():
+        raise RuntimeError("Analog imprinting needs the PyTorch environment (scripts/setup-ml.sh)")
+    with tempfile.TemporaryDirectory(prefix="blocky-imprint-") as d:
+        net_f, chip_f, out_f = Path(d, "net.json"), Path(d, "chip.json"), Path(d, "out.json")
+        net_f.write_text(json.dumps(net))
+        chip_f.write_text(json.dumps(chip))
+        r = subprocess.run([str(torchlab.PY), str(TOOLS / "imprint_analog.py"), "--net", str(net_f), "--chip", str(chip_f),
+                            "--ages", ",".join(str(float(a)) for a in ages), "--trials", str(trials), "--seed", str(_num(body, "seed", 0, 2**31 - 1, 0)),
+                            "--out", str(out_f)], capture_output=True, text=True, timeout=1800, env={"CUDA_VISIBLE_DEVICES": "", "PATH": "/usr/bin:/bin"})
+        if r.returncode or not out_f.is_file():
+            raise RuntimeError("The analog run failed: " + (r.stderr or r.stdout)[-500:])
+        res = json.loads(out_f.read_text())
+    return {**res, "device": device, "int_accuracy": net["int_accuracy"], "float_accuracy": net["float_accuracy"],
+            "network": {k: net[k] for k in ("hidden", "wbits", "abits", "xbits", "seed")},
+            "scope": "Devices from the hardware lab (PCM: IBM AIHWKit's measured model; RRAM-like: illustrative). One "
+                     "programming, never refreshed; global drift compensation per tile unless switched off. Converters "
+                     "calibrated on training images. Biases, ReLU, shift and argmax digital and exact."}

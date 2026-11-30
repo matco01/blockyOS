@@ -106,6 +106,7 @@ def main():
         "w1": w1.tolist(), "b1": b1.tolist(), "shift": shift, "w2": w2.tolist(), "b2": b2.tolist(),
         "float_accuracy": float_acc, "int_accuracy": int_acc,
         "test_x": Xq[te].tolist(), "test_y": y[te].tolist(), "int_pred": pred.tolist(),
+        "calib_x": Xq[tr[:300]].tolist(),  # training images, for calibrating converters (never the test set)
         "train_size": len(tr), "test_size": len(te),
         "zero_weights": int((w1 == 0).sum() + (w2 == 0).sum()), "weights": int(w1.size + w2.size),
         "data": "scikit-learn load_digits (UCI optical recognition of handwritten digits, 8 x 8)",

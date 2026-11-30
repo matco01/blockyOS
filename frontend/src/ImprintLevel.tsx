@@ -99,6 +99,69 @@ export default function ImprintLevel() {
           )}
         </section>
       </div>
+      <AnalogImprint cfg={cfg} />
     </div>
+  );
+}
+
+type Stat = { mean: number; sd?: number; ci95?: number; n: number };
+type Analog = { per_age: { age_s: number; accuracy: Stat; chips: number[] }[]; int_accuracy: number; device: string; trials: number; scope: string };
+const DEVICES: [string, string][] = [["pcm", "Phase-change memory (IBM-measured noise and drift)"], ["rram16", "RRAM-like, 16 levels, stuck devices (illustrative)"], ["ideal", "Ideal devices (check)"]];
+const age = (s: number) => (s < 3600 ? `${Math.round(s / 60)} min` : s < 86400 ? `${Math.round(s / 3600)} h` : s < 2.6e6 ? `${Math.round(s / 86400)} d` : s < 3.1e7 ? `${Math.round(s / 2.592e6)} mo` : `${Math.round(s / 3.15576e7)} y`);
+
+/** The same network written once into analog crossbars: how its accuracy holds up as the conductances drift. */
+function AnalogImprint({ cfg }: { cfg: { hidden: number; wbits: number; abits: number; seed: number } }) {
+  const [a, setA] = useState({ device: "pcm", adc_bits: 8, dac_bits: 8, trials: 10, drift_compensation: true });
+  const [res, setRes] = useState<Analog | null>(null);
+  const [busy, setBusy] = useState(false), [err, setErr] = useState("");
+  const run = async () => {
+    setBusy(true); setErr("");
+    try { setRes(await api.imprintAnalog({ ...cfg, ...a }) as Analog); } catch (e) { setErr((e as Error).message); }
+    setBusy(false);
+  };
+  const W = 640, H = 220, L = 52, R = 14, T = 12, B = 30;
+  const pts = res?.per_age ?? [];
+  const lo = Math.min(...pts.map((p) => p.accuracy.mean - (p.accuracy.ci95 ?? 0)), res?.int_accuracy ?? 1) - 0.02;
+  const hi = Math.max(...pts.map((p) => p.accuracy.mean + (p.accuracy.ci95 ?? 0)), res?.int_accuracy ?? 1) + 0.01;
+  const sx = (i: number) => L + (pts.length > 1 ? (i / (pts.length - 1)) * (W - L - R) : (W - L - R) / 2);
+  const sy = (v: number) => T + (1 - (v - lo) / ((hi - lo) || 1)) * (H - T - B);
+  return (
+    <section className="cs-chip">
+      <h3 className="arch-h">Imprint it into analog instead: does it remember?</h3>
+      <p className="row-sub">The same network's weights written once as conductances in crossbar arrays and never refreshed. Analog memory is denser than logic,
+        but its conductances drift. Each chip is manufactured once and read at every age, so you watch the same chips forget.</p>
+      <div className="flow-fields">
+        <label>Memory devices<select className="field select" value={a.device} onChange={(e) => setA({ ...a, device: e.target.value })}>
+          {DEVICES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></label>
+        <label>ADC bits<input className="field" type="number" min={0} max={16} value={a.adc_bits} onChange={(e) => setA({ ...a, adc_bits: Number(e.target.value) })} /></label>
+        <label>DAC bits<input className="field" type="number" min={0} max={16} value={a.dac_bits} onChange={(e) => setA({ ...a, dac_bits: Number(e.target.value) })} /></label>
+        <label>Chips<input className="field" type="number" min={1} max={50} value={a.trials} onChange={(e) => setA({ ...a, trials: Number(e.target.value) })} /></label>
+        <label className="si-check"><input type="checkbox" checked={a.drift_compensation} onChange={(e) => setA({ ...a, drift_compensation: e.target.checked })} />Drift compensation</label>
+      </div>
+      <div className="flow-toolbar"><button className="btn" onClick={run} disabled={busy}>{busy ? <Loader2 className="spin" /> : <Play />} Imprint into analog and age it</button></div>
+      {err && <p className="error" role="alert">{err}</p>}
+      {res && (
+        <>
+          <ul className="arch-legend"><li><span className="arch-swatch" style={{ background: "var(--series-1)" }} />analog imprint ({res.trials} chips, 95 % interval)</li>
+            <li><span className="arch-swatch" style={{ background: "var(--series-2)" }} />digital imprint (doesn't age)</li></ul>
+          <svg viewBox={`0 0 ${W} ${H}`} className="sx-chart" role="img" aria-label="Accuracy against age">
+            {[lo, (lo + hi) / 2, hi].map((v) => <g key={v}><line x1={L} x2={W - R} y1={sy(v)} y2={sy(v)} stroke="var(--hairline)" />
+              <text x={L - 6} y={sy(v) + 4} fontSize={11} textAnchor="end" fill="var(--text-2)">{(v * 100).toFixed(0)}%</text></g>)}
+            <line x1={L} x2={W - R} y1={sy(res.int_accuracy)} y2={sy(res.int_accuracy)} stroke="var(--series-2)" strokeWidth={2} strokeDasharray="6 4" />
+            <polyline fill="none" stroke="var(--series-1)" strokeWidth={2} points={pts.map((p, i) => `${sx(i)},${sy(p.accuracy.mean)}`).join(" ")} />
+            {pts.map((p, i) => (
+              <g key={i}>
+                {p.accuracy.ci95 != null && <line x1={sx(i)} x2={sx(i)} y1={sy(p.accuracy.mean - p.accuracy.ci95)} y2={sy(p.accuracy.mean + p.accuracy.ci95)} stroke="var(--series-1)" strokeWidth={1.6} />}
+                <circle cx={sx(i)} cy={sy(p.accuracy.mean)} r={4.5} fill="var(--series-1)" stroke="var(--surface)" strokeWidth={2}>
+                  <title>{`${age(p.age_s)}: ${(p.accuracy.mean * 100).toFixed(1)}%${p.accuracy.ci95 != null ? ` ± ${(p.accuracy.ci95 * 100).toFixed(1)}` : ""}`}</title></circle>
+                <text x={sx(i)} y={H - 10} fontSize={11} textAnchor="middle" fill="var(--text-2)">{age(p.age_s)}</text>
+              </g>
+            ))}
+          </svg>
+          <p className="row-sub">After {age(pts[pts.length - 1].age_s)}: <b>{(pts[pts.length - 1].accuracy.mean * 100).toFixed(1)}%</b> (worst chip {(Math.min(...pts[pts.length - 1].chips) * 100).toFixed(1)}%)
+            against {(res.int_accuracy * 100).toFixed(1)}% for the digital imprint. {res.scope}</p>
+        </>
+      )}
+    </section>
   );
 }

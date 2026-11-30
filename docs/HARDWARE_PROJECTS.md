@@ -437,8 +437,19 @@ per second). Programmable: 236,990 cells (4,736 flip-flops), 1.19 mm², 18.3 ns.
 18 % faster**, for a chip that can never be updated. Before placement and routing, no power yet. Test: a hand-made
 integer network's gates classify 40 random images exactly like the Python arithmetic.
 
-Next: power from switching activity (needs a placed design), the analog variant (fixed conductances through the
-hardware lab), and a tiny language model's layer.
+**Built: the same network imprinted into analog** (`imprint.analog`, `torch_tools/imprint_analog.py`,
+`POST /api/imprint/analog`; below the digital imprint in Chip Studio). The integer weights are written once as
+conductances in crossbar arrays (the hardware lab's `AnalogChip`: device pairs, tiles, DAC and ADC, programming noise,
+drift, read noise, stuck devices) and never refreshed; biases, ReLU, shift and argmax stay digital and exact. ADC
+ranges are calibrated on training images. Each trial is a manufactured chip with its own seed, read at every age with
+the same seed, so the same chips age. First results (H = 16, 4-bit, 8-bit converters, 64-row tiles, drift
+compensation, 6 chips): ideal devices reproduce the integer network exactly (95.82 %); **PCM: 94.0 ± 1.3 % one minute
+after programming, 92.5 % after a day, 89.3 % after a year, 87.8 ± 4.5 % after ten years**, the chips spreading as
+they age; RRAM-like 16-level cells (illustrative, no drift in this model): 88.2 ± 11.5 % at every age, the spread from
+stuck devices. The digital imprint stays at 95.8 % forever. Test (PyTorch, in CI's PyTorch job): with ideal devices
+and converters a hand-made network classifies exactly like the integer arithmetic; with programming noise, worse.
+
+Next: power from switching activity (needs a placed design), and a tiny language model's layer imprinted.
 
 ## Papers that seed the Papers tab
 

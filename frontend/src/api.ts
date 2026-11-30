@@ -577,6 +577,7 @@ export const api = {
   siliconValidation: () => json<unknown>("/api/silicon/validation"),
   siliconValidationRun: () => json("/api/silicon/validation", send("POST", {})),
   imprintRun: (body: unknown) => json<{ id: number }>("/api/imprint/run", send("POST", body)),
+  imprintAnalog: (body: unknown) => json<unknown>("/api/imprint/analog", send("POST", body)),
   imprintJob: (id: number) => json<unknown>(`/api/imprint/run/${id}`),
   schematicSimulate: (body: unknown) => json<unknown>("/api/schematic/simulate", send("POST", body)),
   rtlStatus: () => json<{ ready: boolean; install: string | null; openroad: string | null; yosys: string | null; iverilog: string | null }>("/api/rtl/status"),
