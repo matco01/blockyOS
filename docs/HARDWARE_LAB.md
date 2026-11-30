@@ -23,7 +23,9 @@ tile), and each weight is stored on a device pair: `G+ = max(w, 0)·g_max`, `G�
 
 **Computing.** Each input vector is scaled per tile so its largest entry is 1, then quantized by the DAC to a symmetric
 grid of ±(2^(b−1) − 1) steps (`dac_bits`, 0 = ideal). The tile computes `y = Σ (G+ − G−)/g_max · x` (Ohm's and Kirchhoff's
-laws), optionally plus fresh Gaussian noise `out_noise` per output, then the ADC clips `y` to ±range and quantizes it to
+laws), optionally times `1 + column_gain + column_noise·ε` per output (the column readout error measured on a real
+circuit: Chip Studio's 1T1R column with sky130 access transistors and wires; both 0 by default), optionally plus fresh
+Gaussian noise `out_noise` per output, then the ADC clips `y` to ±range and quantizes it to
 ±(2^(b−1) − 1) steps (`adc_bits`). The range is in full-scale units (one full-scale weight times one full-scale input),
 either fixed (`adc_range: number`) or `auto`: per tile, the `adc_percentile` (default 99.99) of the ideal tile outputs on
 calibration text (WikiText-2 *train*, never the evaluation text). Outputs are scaled back and the tiles are added

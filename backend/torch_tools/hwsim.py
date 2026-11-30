@@ -191,13 +191,16 @@ class AnalogChip:
         self.dac_bits, self.adc_bits = int(c["dac_bits"] or 0), int(c["adc_bits"] or 0)
         self.adc_range, self.pct = c.get("adc_range"), float(c.get("adc_percentile") or 99.99)
         self.out_noise = float(c.get("out_noise") or 0)
+        # Column readout error measured on a real circuit (Chip Studio's 1T1R column: access transistors and wires):
+        # a systematic gain error and a relative spread, applied to every column output before the ADC.
+        self.col_gain, self.col_noise = float(c.get("column_gain") or 0), float(c.get("column_noise") or 0)
         if self.adc_bits and not self.adc_range:
             raise SystemExit("An ADC with bits needs a range (a number or 'auto')")
 
     @property
     def deterministic(self) -> bool:
         random_drift = bool(self.drift) and self.t > 0 and (self.drift["model"] == "pcm" or float(self.drift.get("nu_sd") or 0) > 0)
-        return not (self.prog or self.read or self.out_noise or self.p0 or self.p1 or random_drift)
+        return not (self.prog or self.read or self.out_noise or self.col_noise or self.p0 or self.p1 or random_drift)
 
     @property
     def needs_calibration(self) -> bool:
@@ -289,6 +292,8 @@ class AnalogChip:
         for i, (s, e) in enumerate(st["tiles"]):
             xn, m = self.tile_inputs(x, s, e)
             yn = xn @ st["w"][i].T
+            if self.col_gain or self.col_noise:
+                yn = yn * (1 + self.col_gain + (self.col_noise * _randn(yn, gen) if self.col_noise else 0))
             if self.out_noise:
                 yn = yn + self.out_noise * _randn(yn, gen)
             rng = st["ranges"][i] if self.adc_range == "auto" else self.adc_range

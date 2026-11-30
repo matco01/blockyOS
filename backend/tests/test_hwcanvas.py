@@ -57,6 +57,25 @@ def test_problems_point_at_blocks():
         hwcanvas.to_design({"blocks": [{"id": "a", "type": "memory"}, {"id": "b", "type": "memory"}], "wires": [wire("a", "data", "b", "data")]})
 
 
+def test_drawn_chip_becomes_a_hardware_lab_chip():
+    # Weights in a memory: a digital chip in the Compute block's number formats.
+    g = gpu_graph()
+    assert hwcanvas.to_hwlab_chip(g) == {"kind": "digital", "weights": {"format": "fp16", "group": 0}, "inputs": {"format": "fp16"}}
+    g["blocks"][3]["params"].update({"weight_format": "int4", "input_format": "int8"})
+    assert hwcanvas.to_hwlab_chip(g)["weights"]["format"] == "int4"
+    # Weights in arrays: tiles of the array's rows, the converters' bits, the devices, the measured column error.
+    g = hwcanvas.from_design("analog_imc")
+    arr = next(b for b in g["blocks"] if b["type"] == "array")
+    arr["params"].update({"rows": 128, "device": "pcm", "age_s": 86400, "column_gain": -0.03, "column_noise": 0.005})
+    next(b for b in g["blocks"] if b["type"] == "adc")["params"]["bits"] = 6
+    c = hwcanvas.to_hwlab_chip(g)
+    assert c["kind"] == "analog" and c["tile_rows"] == 128 and c["adc_bits"] == 6 and c["dac_bits"] == 8 and c["adc_range"] == "auto"
+    assert c["prog_noise"] == {"model": "pcm"} and c["t_seconds"] == 86400 and c["column_gain"] == -0.03
+    arr["params"]["device"] = "graphene"
+    with pytest.raises(ValueError):
+        hwcanvas.to_hwlab_chip(g)
+
+
 @pytest.fixture
 def api(http_client, fresh_db):
     return http_client

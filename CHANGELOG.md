@@ -7,6 +7,10 @@ with each release. Results are only comparable within one protocol version.
 ## [Unreleased]
 
 ### Added
+- **A real model on the chip you drew.** The canvas turns its drawing into a hardware lab chip (array rows as tiles, the
+  array's devices and age, the converters' bits, the 1T1R column's measured gain error and spread; or the Compute
+  block's number formats) and runs a model checkpoint through it, filed into the project. The hardware lab's analog
+  chip gains `column_gain` and `column_noise`.
 - **Hardware canvas.** A hardware project's main workspace is an infinite canvas: the chip drawn as wired blocks (model,
   memories, compute, crossbar arrays, DAC, ADC, notes) is the design. It runs on every change and shows per block how
   busy it is, its energy, how full it is and the bottleneck; problems point at their block. Save the drawing as a

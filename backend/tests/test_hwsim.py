@@ -37,6 +37,18 @@ def test_an_ideal_analog_chip_computes_the_exact_product():
         assert st["werr"][0] < 1e-10
 
 
+def test_column_error_from_the_circuit():
+    """A measured column gain error scales every output; its spread makes chips differ, around that gain."""
+    W, x = torch.randn(6, 10, generator=gen(1)), torch.randn(50, 10, generator=gen(2))
+    c = chip(column_gain=-0.03)
+    assert torch.allclose(c.forward(x, c.program(W, gen())), 0.97 * (x @ W.T), atol=1e-5)
+    noisy = chip(column_gain=-0.03, column_noise=0.01, tile_rows=0)  # one tile: each output is exactly gain + noise
+    assert not noisy.deterministic
+    y = noisy.forward(x, noisy.program(W, gen()), gen(3))
+    ratio = (y / (x @ W.T)).flatten()
+    assert abs(float(ratio.mean()) - 0.97) < 0.01 and 0.005 < float(ratio.std()) < 0.02
+
+
 def test_converters():
     xn = torch.tensor([-1.0, -0.51, 0.0, 0.26, 0.74, 1.0])
     assert torch.allclose(hwsim.dac(xn, 3), torch.tensor([-1.0, -2 / 3, 0.0, 1 / 3, 2 / 3, 1.0]))     # 3 bits: ±3 steps

@@ -28,7 +28,7 @@ TIMES = [{"label": "right after programming", "seconds": 0.0}, {"label": "1 minu
 ANALOG = {"kind": "analog", "tile_rows": 512, "weight_scaling": "column", "g_max_us": 25.0, "levels": 0,
           "prog_noise": None, "drift": None, "read_noise": None, "t_seconds": 0.0, "drift_compensation": True,
           "stuck": {"zero": 0.0, "max": 0.0}, "dac_bits": 8, "adc_bits": 8, "adc_range": "auto", "adc_percentile": 99.99,
-          "out_noise": 0.0}
+          "out_noise": 0.0, "column_gain": 0.0, "column_noise": 0.0}
 DIGITAL = {"kind": "digital", "weights": {"format": "int8", "group": 0}, "inputs": {"format": "int8"}}
 PCM = {"prog_noise": {"model": "pcm"}, "drift": {"model": "pcm"}, "read_noise": {"model": "pcm"}}
 W_FORMATS = ("fp16", "int8", "int4", "fp8_e4m3", "mxfp4")
@@ -161,6 +161,8 @@ def resolve_chip(chip: dict) -> dict:
         "adc_range": c["adc_range"] if c["adc_range"] in (None, "auto") else _num(c["adc_range"], 0.01, 1e5, "ADC range"),
         "adc_percentile": _num(c["adc_percentile"], 90, 100, "ADC range percentile"),
         "out_noise": _num(c["out_noise"] or 0, 0, 10, "Output noise"),
+        "column_gain": _num(c["column_gain"] or 0, -0.5, 0.5, "Column gain error"),
+        "column_noise": _num(c["column_noise"] or 0, 0, 0.5, "Column error spread"),
     }
     if out["weight_scaling"] not in ("column", "tile"):
         raise ValueError("Weight scaling must be 'column' (one scale per output and tile) or 'tile'")

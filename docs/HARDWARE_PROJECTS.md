@@ -49,8 +49,24 @@ in the circuit.
   (weights fixed by the seed); optionally a new chip (mismatch). The energy per MAC and read time can be applied to the
   canvas Array block (DAC and ADC are their own blocks).
 
-Next in stage 2: SAR ADC (comparator + capacitive DAC), the device models (programming noise, drift) inside the 1T1R
-column, and the column error feeding the hardware lab's analog chip.
+## A real model on the drawn chip (built)
+
+*Run a real model on this chip* (canvas side panel, `POST /api/hwprojects/{id}/canvas/run-model`) turns the drawing
+into a hardware lab chip (`hwcanvas.to_hwlab_chip`) and runs a model checkpoint through it:
+
+- weights in an **Array** block → an analog chip: tiles of the array's rows, the array's devices (*ideal*, *PCM* with
+  IBM's measured noise and drift at the array's age, or *RRAM-like 16 levels*, illustrative), the DAC's and ADC's bits
+  (ADC range calibrated), and the **column error measured on the 1T1R circuit**: its mean as a gain error and its
+  spread as a relative noise on every column output, before the ADC (`column_gain`, `column_noise` in
+  [HARDWARE_LAB.md](HARDWARE_LAB.md));
+- weights in a **Memory** → a digital chip with the Compute block's weight and input number formats.
+
+The run is filed into the project. First run on this machine (SmolLM2-135M, CPU, 4 chunks): the *Exact* check gave KL 0
+and perplexity 20.89; the analog preset with PCM devices one day after programming and a −4.7 % ± 0.6 % column error
+gave KL 0.76, 55.6 % same top token, perplexity 46.0.
+
+Next in stage 2: SAR ADC (comparator + capacitive DAC) with measured energy and effective bits for the converter
+blocks; the device models (programming noise, drift) inside the 1T1R column.
 
 ## Differences from this spec in stage 1
 

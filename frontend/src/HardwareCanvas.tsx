@@ -34,19 +34,26 @@ const TYPES: Record<CanvasBlockType, { name: string; icon: LucideIcon; ins: [str
 const DEFAULTS: Record<CanvasBlockType, Record<string, unknown>> = {
   model: { model: "transformer" },
   memory: { capacity_bytes: 16e9, bandwidth_Bps: 400e9, read_pj_per_byte: 160, write_pj_per_byte: 160, on_chip: false },
-  compute: { macs_per_s: 10e12, pj_per_mac: 0.23 },
-  array: { rows: 256, cols: 256, arrays: 64, devices_per_weight: 2, pj_per_mac: 0.05, op_time_s: 130e-9 },
+  compute: { macs_per_s: 10e12, pj_per_mac: 0.23, weight_format: "fp16", input_format: "fp16" },
+  array: { rows: 256, cols: 256, arrays: 64, devices_per_weight: 2, pj_per_mac: 0.05, op_time_s: 130e-9,
+    device: "ideal", g_max_us: 25, age_s: 3600, column_gain: 0, column_noise: 0 },
   dac: { bits: 8, pj_per_conversion: 0.5 },
   adc: { bits: 8, pj_per_conversion: 2 },
   note: { text: "" },
 };
-type Field = { key: string; label: string; scale?: number; kind?: "bool" };
+type Field = { key: string; label: string; scale?: number; kind?: "bool" | "select"; options?: [string, string][] };
+const FORMATS: [string, string][] = [["fp16", "FP16 (exact)"], ["int8", "INT8"], ["int4", "INT4 (weights)"], ["fp8_e4m3", "FP8 E4M3"], ["mxfp4", "MXFP4"]];
 const FIELDS: Partial<Record<CanvasBlockType, Field[]>> = {
   memory: [{ key: "capacity_bytes", label: "Capacity (GB)", scale: 1e9 }, { key: "bandwidth_Bps", label: "Bandwidth (GB/s)", scale: 1e9 },
     { key: "read_pj_per_byte", label: "Read energy (pJ/byte)" }, { key: "write_pj_per_byte", label: "Write energy (pJ/byte)" }, { key: "on_chip", label: "On the chip", kind: "bool" }],
-  compute: [{ key: "macs_per_s", label: "Throughput (TMAC/s)", scale: 1e12 }, { key: "pj_per_mac", label: "Energy (pJ per MAC)" }],
+  compute: [{ key: "macs_per_s", label: "Throughput (TMAC/s)", scale: 1e12 }, { key: "pj_per_mac", label: "Energy (pJ per MAC)" },
+    { key: "weight_format", label: "Weight number format (for running a model)", kind: "select", options: FORMATS },
+    { key: "input_format", label: "Input number format (for running a model)", kind: "select", options: FORMATS.filter(([k]) => k !== "int4") }],
   array: [{ key: "rows", label: "Rows per array" }, { key: "cols", label: "Columns per array" }, { key: "arrays", label: "Arrays" },
-    { key: "devices_per_weight", label: "Devices per weight" }, { key: "pj_per_mac", label: "Energy in the array (pJ/MAC)" }, { key: "op_time_s", label: "Array read time (ns)", scale: 1e-9 }],
+    { key: "devices_per_weight", label: "Devices per weight" }, { key: "pj_per_mac", label: "Energy in the array (pJ/MAC)" }, { key: "op_time_s", label: "Array read time (ns)", scale: 1e-9 },
+    { key: "device", label: "Memory devices", kind: "select", options: [["ideal", "Ideal (exact conductances)"], ["pcm", "Phase-change memory (IBM-measured noise and drift)"], ["rram16", "RRAM-like, 16 levels (illustrative)"]] },
+    { key: "g_max_us", label: "Largest conductance (µS)" }, { key: "age_s", label: "Age after programming (hours, PCM drift)", scale: 3600 },
+    { key: "column_gain", label: "Column gain error (from the 1T1R circuit)" }, { key: "column_noise", label: "Column error spread (from the 1T1R circuit)" }],
   dac: [{ key: "bits", label: "Bits" }, { key: "pj_per_conversion", label: "Energy (pJ per conversion)" }],
   adc: [{ key: "bits", label: "Bits" }, { key: "pj_per_conversion", label: "Energy (pJ per conversion)" }],
 };
@@ -323,6 +330,8 @@ export default function HardwareCanvas({ pid, designs, pro, onSaved }: { pid: nu
             )}
           </section>
 
+          <ModelRun pid={pid} graph={g} ready={!!r} />
+
           {selBlock && (
             <section className="hc-panel">
               <h3>{(() => { const T = TYPES[selBlock.type]; return <><T.icon className="hc-ico" /> {T.name}</>; })()}</h3>
@@ -337,6 +346,9 @@ export default function HardwareCanvas({ pid, designs, pro, onSaved }: { pid: nu
               )}
               {(FIELDS[selBlock.type] ?? []).map((f) => f.kind === "bool" ? (
                 <label key={f.key} className="hc-check"><input type="checkbox" checked={!!P(selBlock)[f.key]} onChange={(e) => setParam(selBlock.id, f.key, e.target.checked)} /> {f.label}</label>
+              ) : f.kind === "select" ? (
+                <label key={f.key}>{f.label}<select className="field select" value={String(P(selBlock)[f.key])} onChange={(e) => setParam(selBlock.id, f.key, e.target.value)}>
+                  {f.options!.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></label>
               ) : (
                 <label key={f.key}>{f.label}<input className="field" type="number" min={0} step="any" value={Number(P(selBlock)[f.key]) / (f.scale ?? 1)}
                   onChange={(e) => setParam(selBlock.id, f.key, Number(e.target.value) * (f.scale ?? 1))} /></label>
@@ -412,5 +424,54 @@ function BlockView({ b, selected, stats, issues, summary, onDown, onDive, onPort
       )}
       {issues.length > 0 && <div className="hc-issue" title={issues.map((i) => i.message).join("\n")}>{issues[0].message}</div>}
     </div>
+  );
+}
+
+
+/** Runs a real model on the drawn chip in the hardware lab and shows how much its answers change. */
+function ModelRun({ pid, graph, ready }: { pid: number; graph: CanvasGraph; ready: boolean }) {
+  const [ckpts, setCkpts] = useState<{ id: string; repo: string }[]>([]);
+  const [ckpt, setCkpt] = useState("");
+  const [trials, setTrials] = useState(3);
+  const [job, setJob] = useState<{ id: number; status: string; step?: string | null; error?: string | null; results?: Record<string, unknown> } | null>(null);
+  const [err, setErr] = useState("");
+  useEffect(() => { api.torchStatus().then((s) => { setCkpts(s.checkpoints); setCkpt((c) => c || s.checkpoints[0]?.id || ""); }).catch(() => {}); }, []);
+  useEffect(() => {
+    if (!job || job.status === "done" || job.status === "error") return;
+    const t = setInterval(() => api.torchJob(job.id).then((j) => setJob(j as typeof job)).catch(() => {}), 3000);
+    return () => clearInterval(t);
+  }, [job]);
+  const start = async () => {
+    setErr("");
+    try { const r = await api.hwCanvasRunModel(pid, { graph, checkpoint: ckpt, trials, chunks: 8 }); setJob({ id: r.job_id, status: "queued" }); }
+    catch (e) { setErr((e as Error).message); }
+  };
+  type S = { mean: number; sd?: number };
+  const res = job?.status === "done" ? job.results as { summary?: Record<string, S>; ppl_base?: number; output_error?: number } : null;
+  return (
+    <section className="hc-panel">
+      <h3><Box className="hc-ico" /> Run a real model on this chip</h3>
+      <p className="row-sub">The hardware lab runs a model through this chip's arithmetic (the arrays' devices, converters and measured column error,
+        or the compute block's number formats) and compares its answers with the exact model.</p>
+      {ckpts.length === 0 ? <p className="row-sub">No model folders yet: download one under All tools, Fine-tuning (for example HuggingFaceTB/SmolLM2-135M).</p> : (
+        <>
+          <label>Model<select className="field select" value={ckpt} onChange={(e) => setCkpt(e.target.value)}>
+            {ckpts.map((c) => <option key={c.id} value={c.id}>{c.repo}</option>)}</select></label>
+          <label>Chips (each manufactured anew)<input className="field" type="number" min={1} max={20} value={trials} onChange={(e) => setTrials(Number(e.target.value))} /></label>
+          <button className="btn" disabled={!ready || !ckpt || (!!job && !["done", "error"].includes(job.status))} onClick={start}>Run the model</button>
+        </>
+      )}
+      {err && <p className="error" role="alert">{err}</p>}
+      {job && !res && <p className="row-sub" role="status">Job {job.id}: {job.status}{job.step ? ` · ${job.step}` : ""}{job.error ? ` · ${job.error}` : ""}</p>}
+      {res?.summary && (
+        <dl className="arch-dl">
+          <dt title="How different the chip's next-word probabilities are from the exact model's (0 = identical).">KL divergence</dt>
+          <dd>{res.summary.kld.mean.toPrecision(3)}{res.summary.kld.sd ? ` ± ${res.summary.kld.sd.toPrecision(2)}` : ""}</dd>
+          <dt>Same top word</dt><dd>{res.summary.same_top.mean.toFixed(1)}%</dd>
+          <dt>Perplexity: exact to chip</dt><dd>{res.ppl_base?.toFixed(2)} → {res.summary.ppl.mean.toFixed(2)}</dd>
+          {res.output_error != null && <><dt>Matrix output error</dt><dd>{(res.output_error * 100).toFixed(2)}%</dd></>}
+        </dl>
+      )}
+    </section>
   );
 }

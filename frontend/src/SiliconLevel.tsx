@@ -205,7 +205,9 @@ export default function SiliconLevel({ pro, circuits = ["sram", "1t1r", "inverte
                   <p className="row-sub">{res.array_block.scope}</p>
                   {onApply && (
                     <button className="btn" disabled={applied} onClick={() => {
+                      const ce = R.column_error as SiStat;
                       onApply({ pj_per_mac: res.array_block!.pj_per_mac!, op_time_s: res.array_block!.op_time_s,
+                        column_gain: ce.mean ?? 0, column_noise: ce.sd ?? 0,
                         source: `sky130 ${res.settings.corner} 1T1R column, ${res.settings.rows} rows, ${res.settings.g_max_us} µS, ${res.settings.op_time_ns} ns read` });
                       setApplied(true);
                     }}>{applied ? <><Check /> Applied to {target}</> : <>Use for {target ?? "this array"}</>}</button>

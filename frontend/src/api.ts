@@ -561,6 +561,8 @@ export const api = {
     json<CanvasEval>(`/api/hwprojects/${pid}/canvas/evaluate`, send("POST", { graph, context, batch })),
   hwCanvasVersion: (pid: number, body: { graph: CanvasGraph; name: string; note?: string; parent_id?: number | null }) =>
     json<{ id: number }>(`/api/hwprojects/${pid}/canvas/version`, send("POST", body)),
+  hwCanvasRunModel: (pid: number, body: { graph: CanvasGraph; checkpoint: string; trials: number; chunks: number }) =>
+    json<{ job_id: number; run_id: number; chip: Record<string, unknown> }>(`/api/hwprojects/${pid}/canvas/run-model`, send("POST", body)),
   hwDesignCanvas: (pid: number, did: number) => json<CanvasGraph>(`/api/hwprojects/${pid}/designs/${did}/canvas`),
   siliconStatus: () => json<SiStatus>("/api/silicon/status"),
   siliconRun: (body: unknown) => json<SiResult>("/api/silicon/run", send("POST", body)),

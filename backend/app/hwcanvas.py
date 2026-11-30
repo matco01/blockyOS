@@ -36,8 +36,9 @@ MAX_BLOCKS, MAX_WIRES = 200, 400
 DEFAULTS = {
     "model": {"model": "transformer"},
     "memory": {"capacity_bytes": 16e9, "bandwidth_Bps": 400e9, "read_pj_per_byte": 160.0, "write_pj_per_byte": 160.0, "on_chip": False},
-    "compute": {"macs_per_s": 10e12, "pj_per_mac": 0.23},
-    "array": {"rows": 256, "cols": 256, "arrays": 64, "devices_per_weight": 2, "pj_per_mac": 0.05, "op_time_s": 130e-9},
+    "compute": {"macs_per_s": 10e12, "pj_per_mac": 0.23, "weight_format": "fp16", "input_format": "fp16"},
+    "array": {"rows": 256, "cols": 256, "arrays": 64, "devices_per_weight": 2, "pj_per_mac": 0.05, "op_time_s": 130e-9,
+              "device": "ideal", "g_max_us": 25.0, "age_s": 3600.0, "column_gain": 0.0, "column_noise": 0.0},
     "dac": {"bits": 8, "pj_per_conversion": 0.5},
     "adc": {"bits": 8, "pj_per_conversion": 2.0},
     "note": {"text": ""},
@@ -287,3 +288,43 @@ def design_with_canvas(graph: dict) -> dict:
     d["canvas"] = g
     d["canvas_model"] = conv["model"]
     return d
+
+
+# ---------- A real model on the drawn chip (the hardware lab) ----------
+
+# What an Array block's "device" setting means in the hardware lab's terms (see docs/HARDWARE_LAB.md for sources).
+DEVICES = {
+    "ideal": {},
+    "pcm": {"prog_noise": {"model": "pcm"}, "drift": {"model": "pcm"}, "read_noise": {"model": "pcm"}},
+    "rram16": {"levels": 16, "prog_noise": {"model": "constant", "sigma": 0.02}, "stuck": {"zero": 0.005, "max": 0.002}},
+}
+
+
+def to_hwlab_chip(graph: dict) -> dict:
+    """The chip the hardware lab simulates for this drawing. Weights in an Array block: an analog chip with the array's
+    rows as tile size, its devices and age, the DAC's and ADC's bits, and the column error measured on the 1T1R circuit.
+    Weights in a memory: a digital chip with the Compute block's number formats."""
+    from . import hwlab
+    conv = to_design(graph)
+    if conv["design"] is None:
+        raise ValueError("Fix the canvas first: " + "; ".join(i["message"] for i in conv["issues"] if i["level"] == "error"))
+    blocks = graph["blocks"]
+    p = lambda b: {**DEFAULTS[b["type"]], **(b.get("params") or {})}  # noqa: E731
+    if conv["design"]["weights"]["placement"] == "in_memory":
+        arr = next(b for b in blocks if b["type"] == "array")
+        q = p(arr)
+        if q["device"] not in DEVICES:
+            raise ValueError(f"Array device must be one of {', '.join(DEVICES)}")
+        by_id = {b["id"]: b for b in blocks}
+        wires = graph.get("wires") or []
+        dac = next((by_id[w["from"]["block"]] for w in wires if w["to"]["block"] == arr["id"] and w["to"]["port"] == "in"), None)
+        adc = next((by_id[w["to"]["block"]] for w in wires if w["from"]["block"] == arr["id"] and w["from"]["port"] == "out"), None)
+        adc_bits = int(p(adc)["bits"]) if adc else 0
+        chip = {"kind": "analog", "tile_rows": max(16, int(q["rows"])), "g_max_us": float(q["g_max_us"]),
+                "t_seconds": float(q["age_s"]) if q["device"] == "pcm" else 0.0,
+                "dac_bits": int(p(dac)["bits"]) if dac else 0, "adc_bits": adc_bits, "adc_range": "auto" if adc_bits else None,
+                "column_gain": float(q["column_gain"]), "column_noise": float(q["column_noise"]), **DEVICES[q["device"]]}
+    else:
+        c = p(next(b for b in blocks if b["type"] == "compute"))
+        chip = {"kind": "digital", "weights": {"format": c["weight_format"], "group": 0}, "inputs": {"format": c["input_format"]}}
+    return hwlab.resolve_chip(chip)

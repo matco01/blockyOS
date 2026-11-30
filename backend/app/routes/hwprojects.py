@@ -148,6 +148,30 @@ def hw_canvas_version(pid: int, body: dict):
     return {"id": _do(hwprojects.add_design, pid, body.get("name", ""), design, body.get("parent_id"), body.get("note", ""))}
 
 
+@router.post("/api/hwprojects/{pid}/canvas/run-model")
+async def hw_canvas_run_model(pid: int, body: dict):
+    """Runs a real model on the drawn chip in the hardware lab (body.graph, body.checkpoint, body.trials, body.chunks).
+    Returns the hardware lab job id; the run is also filed into the project. Follow it with GET /api/torch/jobs/{id}."""
+    from .. import hwlab
+    _do(hwprojects.summary, pid)
+    chip = _do(hwcanvas.to_hwlab_chip, body.get("graph") or {})
+    try:
+        jid = hwlab.start({"checkpoint": body.get("checkpoint", ""), "chip": chip, "trials": body.get("trials", 3),
+                           "chunks": body.get("chunks", 8), "label": str(body.get("label") or "Canvas chip")[:60]})
+    except ValueError as e:
+        _bad(e)
+    rid = _do(hwprojects.save_run, pid, "chip", f"Model on the drawn chip (hardware lab job {jid})",
+              {"job_id": jid, "chip": chip, "checkpoint": body.get("checkpoint")}, {"job_id": jid})
+    return {"job_id": jid, "run_id": rid, "chip": chip}
+
+
+@router.post("/api/hwprojects/{pid}/canvas/chip")
+def hw_canvas_chip(pid: int, body: dict):
+    """The hardware lab chip this drawing describes (body.graph), without running anything."""
+    _do(hwprojects.summary, pid)
+    return _do(hwcanvas.to_hwlab_chip, body.get("graph") or {})
+
+
 @router.get("/api/hwprojects/{pid}/designs/{did}/canvas")
 def hw_design_canvas(pid: int, did: int):
     """A saved design as a canvas graph (its own drawing, or one drawn from its description)."""
