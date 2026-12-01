@@ -8,8 +8,9 @@ import { Check, Cpu, Loader2, Play, X } from "lucide-react";
 import { api } from "./api";
 import { si } from "./ArchLevel";
 import ImprintLevel from "./ImprintLevel";
+import LayoutLevel from "./LayoutLevel";
 
-type Kind = "multiplier" | "mac" | "dot_programmable" | "compare" | "imprint" | "custom";
+type Kind = "multiplier" | "mac" | "dot_programmable" | "compare" | "imprint" | "layout" | "custom";
 type Synth = {
   cells: number; flops: number; by_type: Record<string, number>; area_um2: number | null; critical_path_s: number | null; fmax_hz: number | null;
   check: { ok: boolean | null; vectors?: number; errors?: number; method?: string; note?: string } | null;
@@ -17,12 +18,13 @@ type Synth = {
   netlist: string | null; library: string;
 };
 type Compare = { programmable: Synth; built_in: Synth; area_ratio: number | null; cells_ratio: number | null; delay_ratio: number | null; weights: number[] };
-const NAMES: Record<Kind, string> = { multiplier: "Multiplier", mac: "MAC unit", dot_programmable: "Dot product", compare: "Weights built in", imprint: "Imprint a whole model", custom: "Your Verilog" };
+const NAMES: Record<Kind, string> = { multiplier: "Multiplier", mac: "MAC unit", dot_programmable: "Dot product", compare: "Weights built in", imprint: "Imprint a whole model", layout: "Real layout (OpenROAD)", custom: "Your Verilog" };
 const ABOUT: Record<Kind, string> = {
   multiplier: "Two numbers in, their product out: the basic building block of every AI chip.",
   mac: "Multiply-accumulate: multiplies two numbers and adds the result to a running total every clock. A matrix multiply is many of these.",
   dot_programmable: "A weighted sum of several inputs with the weights as inputs too: one output of a neural network layer, on hardware that can load any weights.",
   imprint: "A whole neural network built into the logic, run on real test images.",
+  layout: "Place and route a design with OpenROAD: the real chip, its wires, timing and power.",
   compare: "The same weighted sum twice: once with weights loaded at run time, once with the weights built into the logic itself. Synthesis folds each constant weight into the gates: zeros vanish, powers of two become wiring.",
   custom: "Paste any synthesizable Verilog and name its top module.",
 };
@@ -34,7 +36,10 @@ export default function RtlLevel({ pro, onApply, target }: {
   target?: string;
 }) {
   const [status, setStatus] = useState<{ ready: boolean; install: string | null; openroad: string | null } | null>(null);
-  const [kind, setKind] = useState<Kind>("mac");
+  const [kind, setKind] = useState<Kind>(() => {
+    const want = new URLSearchParams(window.location.hash.split("?")[1] ?? "").get("rtl");
+    return want && want in NAMES ? want as Kind : "mac";
+  });
   const [bits, setBits] = useState(8), [inputs, setInputs] = useState(8), [seed, setSeed] = useState(1);
   const [weights, setWeights] = useState("");
   const [verilog, setVerilog] = useState("module adder(input [7:0] a, input [7:0] b, output [8:0] y);\n  assign y = a + b;\nendmodule\n");
@@ -63,6 +68,7 @@ export default function RtlLevel({ pro, onApply, target }: {
     </div>
   );
   if (kind === "imprint") return <div className="si">{tabs}<ImprintLevel /></div>;
+  if (kind === "layout") return <div className="si">{tabs}<LayoutLevel /></div>;
   if (status && !status.ready) return (
     <section className="cs-chip"><h3 className="arch-h">Synthesis needs Yosys and the sky130 standard cells</h3>
       <p className="row-sub">{status.install ?? "sudo apt install yosys iverilog"}</p></section>

@@ -161,8 +161,9 @@ def _read(d: str, name: str) -> list[int]:
     return [int(v) if v.isdigit() else -1 for v in f.read_text().split()] if f.is_file() else []
 
 
-def _run_chip(net: dict, netlist: str, d: str) -> list[int]:
-    """Simulates the synthesized gates of the imprinted chip on every test input; returns its predicted classes."""
+def _run_chip(net: dict, netlist: str, d: str, vcd_period_ns: float | None = None) -> list[int]:
+    """Simulates the synthesized gates of the imprinted chip on every test input; returns its predicted classes.
+    With `vcd_period_ns`, one input per that period and every net's switching written to activity.vcd (for power)."""
     _, _, cb = _sizes(net)
     if net.get("kind") == "lm":
         ctx, rows = net["ctx"], net["test_ctx"]
@@ -182,10 +183,20 @@ def _run_chip(net: dict, netlist: str, d: str) -> list[int]:
     tb = ["`timescale 1ns/1ps", "module tb;", f"  reg [{width - 1}:0] mem [0:{len(rows) * per - 1}];", *regs,
           f"  wire [{cb - 1}:0] cls;", "  integer n, f;", f"  imprint dut({ports}, .cls(cls));",
           "  initial begin", '    $readmemh("inputs.hex", mem);', '    f = $fopen("pred.txt", "w");',
-          f"    for (n = 0; n < {len(rows)}; n = n + 1) begin", *load, '      #1 $fdisplay(f, "%0d", cls);', "    end",
+          *(['    $dumpfile("activity.vcd");', "    $dumpvars(0, tb.dut);"] if vcd_period_ns else []),
+          f"    for (n = 0; n < {len(rows)}; n = n + 1) begin", *load, f'      #{vcd_period_ns or 1} $fdisplay(f, "%0d", cls);', "    end",
           "    $fclose(f);", "    $finish;", "  end", "endmodule"]
     _simulate(d, netlist, tb)
     return _read(d, "pred.txt")
+
+
+def activity_vcd(net: dict, netlist: str, period_ns: float, inputs: int = 60) -> str:
+    """The chip's switching on its first test inputs, one inference per clock period: what power is computed from."""
+    k = "test_ctx" if net.get("kind") == "lm" else "test_x"
+    with tempfile.TemporaryDirectory(prefix="blocky-vcd-") as d:
+        _run_chip({**net, k: net[k][:inputs]}, netlist, d, vcd_period_ns=period_ns)
+        f = Path(d, "activity.vcd")
+        return f.read_text() if f.is_file() else ""
 
 
 def _generate_on_chip(net: dict, netlist: str, d: str, steps: int = 80) -> list[int]:

@@ -401,10 +401,29 @@ canvas Compute block dives into it):
   silicon area × the clock.
 - The installer and the image add `yosys`, `iverilog` and the `sky130_fd_sc_hd` cells (about 700 MB).
 
-**To do:** OpenROAD place and route (floorplan, placement, clock tree, routing): real area with wiring, worst slack,
-power with switching activity from simulation, and a layout viewer. OpenROAD has no Ubuntu package; its prebuilt
-releases target older Ubuntu versions, so it comes from conda-eda (litex-hub) or a source build.
-- A layout viewer (GDS rendered to the browser, layers toggleable).
+**Built: place and route with OpenROAD** (`backend/app/layout.py`, `frontend/src/LayoutLevel.tsx`, API `/api/layout`;
+Chip Studio → Synthesis → *Real layout*). OpenROAD has no Ubuntu package and its prebuilt releases target older
+Ubuntu, so it comes from conda-eda (litex-hub) with micromamba into `<prefix>/eda` (or `BLOCKY_OPENROAD`). Flow on
+the synthesized netlist: sky130_fd_sc_hd technology and cell LEF, floorplan at 40 % utilization, tracks, tap cells,
+I/O pins on met2/met3, a power grid (met1 rails, met4 straps), global placement, detailed placement, a clock tree for
+clocked designs, global routing, wire parasitics from the LEF's layer resistance and capacitance, timing (worst
+slack, and the fastest clock it implies), area, power, then optional detailed routing with a design-rule count. The
+DEF comes back as placed cells (with LEF sizes) and routed segments per layer, drawn in the browser (pan, zoom,
+layers on and off).
+
+Power for imprinted networks uses **measured activity**: the chip's own gate-level simulation on its test inputs,
+one inference per clock period, writes a VCD; each input bit's toggle rate is read from it and given to OpenSTA,
+which propagates activity through the logic (this OpenROAD build has no VCD reader, so only the inputs are measured;
+internal nets are propagated, not measured). Generated blocks use an assumed 20 % input activity, and say so.
+
+First result: the 8-bit MAC unit in a 137 × 137 µm die (43 % utilization), 303 MHz with wires and a clock tree
+(synthesis alone said 415 MHz), 8.2 mW at 200 MHz with assumed activity, 0 design-rule violations after detailed
+routing. Test: a 4-bit multiplier is placed, routed with 0 violations and positive slack in seconds.
+
+Big designs: the imprinted digit reader is tens of thousands of cells, and detailed routing takes hours on a desktop
+CPU. The flow writes the placed, globally routed chip before detailed routing; if the job runs out of time (two hours
+by default), that layout comes back with its timing and power (wire estimates from the global routes) and a note that
+it was not detail-routed, rather than nothing. Leaving detailed routing off gives the same result in minutes.
 - Feeds stage 1: pJ/MAC and MAC/s per mm² for the compute fields. A block small enough could go to a shared shuttle run
   (e.g. Tiny Tapeout); Blocky prepares the files, never submits them.
 

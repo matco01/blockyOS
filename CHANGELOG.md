@@ -7,6 +7,10 @@ with each release. Results are only comparable within one protocol version.
 ## [Unreleased]
 
 ### Added
+- **Real layouts with OpenROAD.** Synthesized designs placed, given a power grid and a clock tree, and routed with
+  real metal on sky130: die size, timing with wire parasitics, power (from the chip's own measured input switching
+  for imprinted networks), design-rule check, and the layout drawn in the browser. OpenROAD comes from conda-eda
+  (litex-hub) into `<prefix>/eda`. API `/api/layout`.
 - **A language model in silicon.** A tiny character-level language model (the last 3 characters in, the next one out)
   trained on WikiText-2, built into sky130 logic, run at gate level on real test text (37.1 %, identical to the
   integer model on every character) and left to write on its own, its output fed back as input: the same text as

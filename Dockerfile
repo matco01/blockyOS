@@ -42,8 +42,8 @@ COPY --chown=blocky:blocky . /opt/blocky/app
 COPY --from=ui --chown=blocky:blocky /ui/dist /opt/blocky/app/frontend/dist
 RUN python3 -m venv /opt/blocky/venv \
     && /opt/blocky/venv/bin/pip install --no-cache-dir -r /opt/blocky/app/backend/requirements.txt \
-    && mkdir -p /opt/blocky/models /opt/blocky/data /opt/blocky/engines /opt/blocky/hf /opt/blocky/pdks /etc/blocky \
-    && chown -R blocky:blocky /opt/blocky/models /opt/blocky/data /opt/blocky/engines /opt/blocky/hf /opt/blocky/pdks \
+    && mkdir -p /opt/blocky/models /opt/blocky/data /opt/blocky/engines /opt/blocky/hf /opt/blocky/pdks /opt/blocky/eda /etc/blocky \
+    && chown -R blocky:blocky /opt/blocky/models /opt/blocky/data /opt/blocky/engines /opt/blocky/hf /opt/blocky/pdks /opt/blocky/eda \
     && chmod +x /opt/blocky/app/scripts/start-llm.sh
 
 # No systemd in a container: Blocky runs the chat model server itself (lab.SUPERVISE).

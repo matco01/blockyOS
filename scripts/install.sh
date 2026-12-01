@@ -13,10 +13,10 @@ LLAMA_SRC=/home/blocky/llama.cpp
 echo "==> User and folders"
 id blocky >/dev/null 2>&1 || useradd -m -s /bin/bash blocky
 # Everything the service (user blocky) writes: besides models and data, engine builds and Hugging Face checkpoints.
-mkdir -p "$PREFIX/models" "$PREFIX/data" "$PREFIX/engines" "$PREFIX/hf" "$PREFIX/pdks" /etc/blocky
+mkdir -p "$PREFIX/models" "$PREFIX/data" "$PREFIX/engines" "$PREFIX/hf" "$PREFIX/pdks" "$PREFIX/eda" /etc/blocky
 # On the device the code is copied here; in WSL dev it's a link to the Windows folder.
 [[ -e "$PREFIX/app" ]] || ln -s "$REPO_DIR" "$PREFIX/app"
-chown -R blocky:blocky "$PREFIX/models" "$PREFIX/data" "$PREFIX/engines" "$PREFIX/hf" "$PREFIX/pdks"
+chown -R blocky:blocky "$PREFIX/models" "$PREFIX/data" "$PREFIX/engines" "$PREFIX/hf" "$PREFIX/pdks" "$PREFIX/eda"
 
 echo "==> System packages"
 # bubblewrap = sandbox for running model-written code in the coding tests (no network, read-only).
@@ -67,6 +67,19 @@ if [[ ! -f "$PREFIX/pdks/sky130A/libs.ref/sky130_fd_sc_hd/lib/sky130_fd_sc_hd__t
     && "$PREFIX/venv/bin/volare" enable --pdk sky130 --pdk-root "$PREFIX/pdks" "$SKY130_VERSION" -l sky130_fd_pr -l sky130_fd_sc_hd >/dev/null \
     && chown -R blocky:blocky "$PREFIX/pdks" \
     || echo "    (sky130 not installed: the silicon level will say how to add it later)"
+fi
+
+echo "==> OpenROAD (Chip Studio's real layouts; skipped if offline)"
+# Not packaged for Ubuntu, and its prebuilt releases target older versions: the conda-eda build (litex-hub), installed
+# with micromamba into its own folder, apart from the system.
+if [[ ! -x "$PREFIX/eda/bin/openroad" ]]; then
+  MM="$PREFIX/eda-bin/bin/micromamba"
+  mkdir -p "$PREFIX/eda-bin"
+  { [[ -x "$MM" ]] || { curl -fsSL -o "$PREFIX/eda-bin/micromamba.tar.bz2" https://micro.mamba.pm/api/micromamba/linux-64/latest \
+      && tar -xjf "$PREFIX/eda-bin/micromamba.tar.bz2" -C "$PREFIX/eda-bin" bin/micromamba; }; } \
+    && MAMBA_ROOT_PREFIX="$PREFIX/eda-bin/root" "$MM" create -y -q -p "$PREFIX/eda" -c litex-hub -c conda-forge openroad >/dev/null \
+    && chown -R blocky:blocky "$PREFIX/eda" \
+    || echo "    (OpenROAD not installed: the layout level will say how to add it later)"
 fi
 
 echo "==> Permissions"
