@@ -48,3 +48,40 @@ def test_imprinted_gates_classify_like_the_arithmetic():
     assert res["cells"] > 50 and res["area_um2"] > 0
     assert pred == [reference(net, x) for x in net["test_x"]]
 
+
+
+def tiny_lm(seed=5, hidden=4, ctx=2):
+    rng = random.Random(seed)
+    V = 32
+    net = {"kind": "lm", "alphabet": "abcdefghijklmnopqrstuvwxyz .,'-~", "ctx": ctx, "hidden": hidden, "wbits": 4, "abits": 3, "xbits": 1,
+           "shift": 1, "w1": [[rng.randint(-7, 7) for _ in range(hidden)] for _ in range(ctx * V)], "b1": [rng.randint(-5, 5) for _ in range(hidden)],
+           "w2": [[rng.randint(-7, 7) for _ in range(V)] for _ in range(hidden)], "b2": [rng.randint(-5, 5) for _ in range(V)]}
+    net["test_ctx"] = [[rng.randrange(V) for _ in range(ctx)] for _ in range(30)]
+    net["prompt"] = [7, 4]
+    return net
+
+
+def lm_reference(net, c):
+    V, amax = 32, 2 ** net["abits"] - 1
+    x = [0] * (net["ctx"] * V)
+    for p, code in enumerate(c):
+        x[p * V + code] = 1
+    h = [min(max(sum(x[i] * net["w1"][i][j] for i in range(len(x))) + net["b1"][j], 0) >> net["shift"], amax) for j in range(net["hidden"])]
+    o = [sum(h[j] * net["w2"][j][k] for j in range(net["hidden"])) + net["b2"][k] for k in range(V)]
+    return max(range(V), key=lambda k: (o[k], -k))
+
+
+@needs_tools
+def test_imprinted_language_model_predicts_and_writes_like_the_arithmetic():
+    net = tiny_lm()
+    want_gen, ctx = [], list(net["prompt"])
+    for _ in range(12):
+        nxt = lm_reference(net, ctx[-net["ctx"]:])
+        want_gen.append(nxt)
+        ctx.append(nxt)
+    with tempfile.TemporaryDirectory() as d:
+        _, _, netlist = rtl.yosys(imprint.verilog_imprinted(net), "imprint", d)
+        pred = imprint._run_chip(net, netlist, d)
+        gen = imprint._generate_on_chip(net, netlist, d, steps=12)
+    assert pred == [lm_reference(net, c) for c in net["test_ctx"]]
+    assert gen == want_gen

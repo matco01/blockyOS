@@ -18,6 +18,17 @@ type Result = {
 type Job = { id: number; status: string; step: string; result: Result | null; error: string | null; seconds?: number };
 
 export default function ImprintLevel() {
+  const [which, setWhich] = useState<"digits" | "lm">("digits");
+  const tabs = (
+    <div className="seg" role="tablist">
+      <button role="tab" aria-selected={which === "digits"} className={which === "digits" ? "on" : ""} onClick={() => setWhich("digits")}>A digit reader</button>
+      <button role="tab" aria-selected={which === "lm"} className={which === "lm" ? "on" : ""} onClick={() => setWhich("lm")}>A tiny language model</button>
+    </div>
+  );
+  return which === "digits" ? <DigitImprint tabs={tabs} /> : <LmImprint tabs={tabs} />;
+}
+
+function DigitImprint({ tabs }: { tabs: React.ReactNode }) {
   const [cfg, setCfg] = useState({ hidden: 16, wbits: 4, abits: 4, seed: 0, programmable: true });
   const [job, setJob] = useState<Job | null>(null);
   const [err, setErr] = useState("");
@@ -36,6 +47,7 @@ export default function ImprintLevel() {
 
   return (
     <div className="si">
+      {tabs}
       <section className="cs-chip si-head">
         <div>
           <h2><Fingerprint className="im-ico" /> An AI imprinted into the chip</h2>
@@ -163,5 +175,84 @@ function AnalogImprint({ cfg }: { cfg: { hidden: number; wbits: number; abits: n
         </>
       )}
     </section>
+  );
+}
+
+
+type LmResult = {
+  network: { hidden: number; ctx: number; wbits: number; abits: number; zero_weights: number; weights: number; train_size: number; test_size: number; data: string };
+  float_accuracy: number; int_accuracy: number; chip_accuracy: number | null; chip_matches_integer_model: number | null; chip_ran_on: number;
+  imprinted: Synth; characters_per_s: number | null; prompt: string; chip_text: string; integer_text: string; generation_matches: boolean; scope: string;
+};
+
+/** A tiny character-level language model imprinted into logic: it predicts real text, then writes on its own. */
+function LmImprint({ tabs }: { tabs: React.ReactNode }) {
+  const [cfg, setCfg] = useState({ hidden: 64, ctx: 3, wbits: 4, abits: 4, seed: 0 });
+  const [job, setJob] = useState<{ id: number; status: string; result: LmResult | null; error: string | null } | null>(null);
+  const [err, setErr] = useState("");
+  useEffect(() => {
+    if (!job || job.status !== "running") return;
+    const t = setInterval(() => api.imprintJob(job.id).then((j) => setJob(j as typeof job)).catch(() => {}), 2000);
+    return () => clearInterval(t);
+  }, [job]);
+  const start = async () => {
+    setErr("");
+    try { const { id } = await api.imprintRun({ ...cfg, model: "lm" }); setJob({ id, status: "running", result: null, error: null }); }
+    catch (e) { setErr((e as Error).message); }
+  };
+  const r = job?.result;
+  const pct = (x: number | null | undefined) => (x == null ? "–" : `${(x * 100).toFixed(1)}%`);
+  return (
+    <div className="si">
+      {tabs}
+      <section className="cs-chip si-head">
+        <div>
+          <h2><Fingerprint className="im-ico" /> A language model in silicon</h2>
+          <p className="page-sub">The smallest real language model: it reads the last few characters of English text and predicts the next one. Its weights are
+            built into the logic, the chip is synthesized onto sky130 cells, and its gates are run on real WikiText-2 test text. Then the chip <b>writes on
+            its own</b>: each character it predicts is fed back in as the newest input, all at gate level. With only a few characters of memory it writes
+            English-shaped text that soon repeats, like the first language models did.</p>
+        </div>
+      </section>
+      <div className="si-grid">
+        <section className="cs-chip">
+          <div className="si-fields">
+            <label>Characters it remembers<input className="field" type="number" min={1} max={6} value={cfg.ctx} onChange={(e) => setCfg({ ...cfg, ctx: Number(e.target.value) })} /></label>
+            <label>Hidden neurons<input className="field" type="number" min={8} max={128} value={cfg.hidden} onChange={(e) => setCfg({ ...cfg, hidden: Number(e.target.value) })} /></label>
+            <label>Bits per weight<input className="field" type="number" min={2} max={8} value={cfg.wbits} onChange={(e) => setCfg({ ...cfg, wbits: Number(e.target.value) })} /></label>
+            <label>Bits per activation<input className="field" type="number" min={2} max={8} value={cfg.abits} onChange={(e) => setCfg({ ...cfg, abits: Number(e.target.value) })} /></label>
+          </div>
+          <div className="flow-toolbar">
+            <button className="btn" onClick={start} disabled={job?.status === "running"}>{job?.status === "running" ? <Loader2 className="spin" /> : <Play />} Imprint and let it write</button>
+            {job?.status === "running" && <span className="row-sub" role="status">Training, synthesizing and running the gates: a few minutes…</span>}
+          </div>
+          {(err || job?.error) && <p className="error" role="alert">{err || job?.error}</p>}
+          <p className="row-sub">Alphabet: a–z, space and . , ' - (everything else one symbol). Trained on a WikiText-2 excerpt, tested on the test split.</p>
+        </section>
+        <section className="cs-chip si-results">
+          {!r && <p className="row-sub">Press “Imprint and let it write”.</p>}
+          {r && (
+            <>
+              <div className="arch-big si-big">
+                <div><b>{pct(r.chip_accuracy)}</b><span>next characters the chip's gates predict right ({r.chip_ran_on.toLocaleString()} of real test text)</span></div>
+                <div><b className={r.chip_matches_integer_model === 1 ? "" : "si-bad"}>{r.chip_matches_integer_model === 1 ? <><Check className="rtl-ok" /> 100%</> : pct(r.chip_matches_integer_model)}</b>
+                  <span>same prediction as the integer model, character by character</span></div>
+                <div><b>{si((r.imprinted.area_um2 ?? 0) * 1e-12, "m²")}</b><span>{r.imprinted.cells.toLocaleString()} cells</span></div>
+                <div><b>{si(r.characters_per_s, "/s")}</b><span>characters per second (critical path {si(r.imprinted.critical_path_s, "s")})</span></div>
+              </div>
+              <h4 className="im-h">What the chip wrote, on its own</h4>
+              <p className="im-text"><span className="muted">{r.prompt}</span>{r.chip_text}</p>
+              <p className="row-sub">{r.generation_matches ? <><Check className="rtl-ok" /> Identical to the integer model's text, character by character.</> : "Differs from the integer model's text."}</p>
+              <dl className="arch-dl">
+                <dt>Accuracy in floating point</dt><dd>{pct(r.float_accuracy)}</dd>
+                <dt>With {r.network.wbits}-bit weights</dt><dd>{pct(r.int_accuracy)}</dd>
+                <dt>Weights that cost nothing (zero)</dt><dd>{r.network.zero_weights.toLocaleString()} of {r.network.weights.toLocaleString()}</dd>
+              </dl>
+              <p className="row-sub">{r.scope}</p>
+            </>
+          )}
+        </section>
+      </div>
+    </div>
   );
 }

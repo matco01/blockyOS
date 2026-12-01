@@ -7,6 +7,10 @@ with each release. Results are only comparable within one protocol version.
 ## [Unreleased]
 
 ### Added
+- **A language model in silicon.** A tiny character-level language model (the last 3 characters in, the next one out)
+  trained on WikiText-2, built into sky130 logic, run at gate level on real test text (37.1 %, identical to the
+  integer model on every character) and left to write on its own, its output fed back as input: the same text as
+  the integer model, character for character. 0.62 mm², about 24 million characters per second.
 - **Imprinted into analog, and aged.** The same network written once into crossbar conductances with the hardware
   lab's device physics, read at ages from a minute to ten years on the same manufactured chips: PCM falls from 94 %
   to 88 % over ten years, the digital imprint stays at 95.8 %. API `/api/imprint/analog`.

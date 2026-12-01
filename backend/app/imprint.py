@@ -12,6 +12,7 @@
 Spec: docs/HARDWARE_PROJECTS.md, stage 6.
 """
 import hashlib
+import math
 import json
 import shutil
 import subprocess
@@ -54,18 +55,36 @@ def train(body: dict) -> dict:
 
 # ---------- Verilog ----------
 
+def _sizes(net: dict) -> tuple[int, int, int]:
+    """Inputs, outputs, and the bits of the class number."""
+    n_out = len(net["b2"])
+    return len(net["w1"]), n_out, max(1, math.ceil(math.log2(n_out)))
+
+
 def _ports(net: dict) -> str:
-    return ", ".join(f"input [{net['xbits'] - 1}:0] x{i}" for i in range(64))
+    if net.get("kind") == "lm":  # characters come in as codes; a decoder turns them into one-hot bits
+        return ", ".join(f"input [4:0] c{p}" for p in range(net["ctx"]))
+    n_in, _, _ = _sizes(net)
+    return ", ".join(f"input [{net['xbits'] - 1}:0] x{i}" for i in range(n_in))
+
+
+def _front(net: dict) -> list[str]:
+    """For a language model: x[p*V + k] is 1 when the character at position p is the k-th of the alphabet."""
+    if net.get("kind") != "lm":
+        return []
+    V = len(net["alphabet"])
+    return [f"  wire x{p * V + k} = (c{p} == 5'd{k});" for p in range(net["ctx"]) for k in range(V)]
 
 
 def _argmax(net: dict) -> list[str]:
-    """The largest of o0..o9; ties go to the lowest class (a chain of comparators, like the integer model's argmax)."""
-    L = ["  wire signed [%d:0] best0 = o0;" % (ACC - 1), "  wire [3:0] cls0 = 4'd0;"]
-    for k in range(1, 10):
+    """The largest output; ties go to the lowest class (a chain of comparators, like the integer model's argmax)."""
+    _, n_out, cb = _sizes(net)
+    L = ["  wire signed [%d:0] best0 = o0;" % (ACC - 1), f"  wire [{cb - 1}:0] cls0 = {cb}'d0;"]
+    for k in range(1, n_out):
         L += [f"  wire take{k} = o{k} > best{k - 1};",
               f"  wire signed [{ACC - 1}:0] best{k} = take{k} ? o{k} : best{k - 1};",
-              f"  wire [3:0] cls{k} = take{k} ? 4'd{k} : cls{k - 1};"]
-    L.append("  assign cls = cls9;")
+              f"  wire [{cb - 1}:0] cls{k} = take{k} ? {cb}'d{k} : cls{k - 1};"]
+    L.append(f"  assign cls = cls{n_out - 1};")
     return L
 
 
@@ -83,17 +102,22 @@ def _bias(b: int) -> str:
     return f"{ACC}'sd{b}" if b >= 0 else f"-{ACC}'sd{-b}"
 
 
+def _hidden(j: int, terms: list[str], net: dict) -> list[str]:
+    ab, sh = net["abits"], net["shift"]
+    amax = 2 ** ab - 1
+    return [f"  wire signed [{ACC - 1}:0] a{j} = {' + '.join(terms)};",
+            f"  wire [{ACC - 1}:0] r{j} = a{j}[{ACC - 1}] ? {ACC}'d0 : (a{j} >>> {sh});",
+            f"  wire [{ab - 1}:0] h{j} = (r{j} > {amax}) ? {ab}'d{amax} : r{j}[{ab - 1}:0];"]
+
+
 def verilog_imprinted(net: dict) -> str:
     """Every weight a constant: synthesis folds each one into the gates."""
-    H, ab, sh = net["hidden"], net["abits"], net["shift"]
-    amax = 2 ** ab - 1
-    L = [f"module imprint({_ports(net)}, output [3:0] cls);"]
+    n_in, n_out, cb = _sizes(net)
+    H = net["hidden"]
+    L = [f"module imprint({_ports(net)}, output [{cb - 1}:0] cls);"] + _front(net)
     for j in range(H):
-        terms = [_const_term(f"x{i}", net["w1"][i][j]) for i in range(64) if net["w1"][i][j] != 0] + [_bias(net["b1"][j])]
-        L += [f"  wire signed [{ACC - 1}:0] a{j} = {' + '.join(terms)};",
-              f"  wire [{ACC - 1}:0] r{j} = a{j}[{ACC - 1}] ? {ACC}'d0 : (a{j} >>> {sh});",
-              f"  wire [{ab - 1}:0] h{j} = (r{j} > {amax}) ? {ab}'d{amax} : r{j}[{ab - 1}:0];"]
-    for k in range(10):
+        L += _hidden(j, [_const_term(f"x{i}", net["w1"][i][j]) for i in range(n_in) if net["w1"][i][j] != 0] + [_bias(net["b1"][j])], net)
+    for k in range(n_out):
         terms = [_const_term(f"h{j}", net["w2"][j][k]) for j in range(H) if net["w2"][j][k] != 0] + [_bias(net["b2"][k])]
         L.append(f"  wire signed [{ACC - 1}:0] o{k} = {' + '.join(terms)};")
     return "\n".join(L + _argmax(net) + ["endmodule", ""])
@@ -101,50 +125,141 @@ def verilog_imprinted(net: dict) -> str:
 
 def verilog_programmable(net: dict) -> str:
     """The same arithmetic with every weight in a register, loaded one weight per clock through a shift chain."""
-    H, ab, sh, wb = net["hidden"], net["abits"], net["shift"], net["wbits"]
-    amax = 2 ** ab - 1
-    n1, n2 = 64 * H, H * 10
-    L = [f"module programmable({_ports(net)}, input clk, input load, input signed [{wb - 1}:0] din, output [3:0] cls);",
+    n_in, n_out, cb = _sizes(net)
+    H, wb = net["hidden"], net["wbits"]
+    n1, n2 = n_in * H, H * n_out
+    L = [f"module programmable({_ports(net)}, input clk, input load, input signed [{wb - 1}:0] din, output [{cb - 1}:0] cls);",
          f"  reg signed [{wb - 1}:0] w [0:{n1 + n2 - 1}];",
          "  integer k;",
          "  always @(posedge clk) if (load) begin",
          f"    for (k = {n1 + n2 - 1}; k > 0; k = k - 1) w[k] <= w[k - 1];",
          "    w[0] <= din;",
-         "  end"]
+         "  end"] + _front(net)
     for j in range(H):
-        terms = [_term(f"x{i}", f"w[{i * H + j}]") for i in range(64)] + [_bias(net["b1"][j])]
-        L += [f"  wire signed [{ACC - 1}:0] a{j} = {' + '.join(terms)};",
-              f"  wire [{ACC - 1}:0] r{j} = a{j}[{ACC - 1}] ? {ACC}'d0 : (a{j} >>> {sh});",
-              f"  wire [{ab - 1}:0] h{j} = (r{j} > {amax}) ? {ab}'d{amax} : r{j}[{ab - 1}:0];"]
-    for kk in range(10):
-        terms = [_term(f"h{j}", f"w[{n1 + j * 10 + kk}]") for j in range(H)] + [_bias(net["b2"][kk])]
+        L += _hidden(j, [_term(f"x{i}", f"w[{i * H + j}]") for i in range(n_in)] + [_bias(net["b1"][j])], net)
+    for kk in range(n_out):
+        terms = [_term(f"h{j}", f"w[{n1 + j * n_out + kk}]") for j in range(H)] + [_bias(net["b2"][kk])]
         L.append(f"  wire signed [{ACC - 1}:0] o{kk} = {' + '.join(terms)};")
     return "\n".join(L + _argmax(net) + ["endmodule", ""])
 
 
-# ---------- The imprinted chip, run on the test images ----------
+# ---------- The imprinted chip, run at gate level ----------
 
-def _run_chip(net: dict, netlist: str, d: str) -> list[int]:
-    """Simulates the synthesized gates of the imprinted chip on every test image; returns its predicted classes."""
+def _simulate(d: str, netlist: str, tb: list[str]) -> None:
     vdir = rtl._lib_dir() / "verilog"
     models = [str(vdir / "primitives.v"), str(vdir / f"{rtl.LIB}.v")]
-    xs = net["test_x"]
     Path(d, "netlist.v").write_text(netlist)
-    Path(d, "images.hex").write_text("\n".join(f"{v:x}" for img in xs for v in img) + "\n")
-    tb = ["`timescale 1ns/1ps", "module tb;", f"  reg [{net['xbits'] - 1}:0] mem [0:{len(xs) * 64 - 1}];",
-          *[f"  reg [{net['xbits'] - 1}:0] x{i};" for i in range(64)], "  wire [3:0] cls;", "  integer n, f;",
-          f"  imprint dut({', '.join(f'.x{i}(x{i})' for i in range(64))}, .cls(cls));",
-          '  initial begin', '    $readmemh("images.hex", mem);', '    f = $fopen("pred.txt", "w");',
-          f"    for (n = 0; n < {len(xs)}; n = n + 1) begin",
-          *[f"      x{i} = mem[n * 64 + {i}];" for i in range(64)],
-          '      #1 $fdisplay(f, "%0d", cls);', "    end", "    $fclose(f);", "    $finish;", "  end", "endmodule"]
     Path(d, "tb.v").write_text("\n".join(tb))
     p = rtl._run(["iverilog", "-g2012", "-DFUNCTIONAL", "-DUNIT_DELAY=#0", "-o", "sim", "tb.v", "netlist.v", *models], d, timeout=1800)
     if p.returncode:
         raise RuntimeError("Icarus Verilog couldn't compile the chip: " + (p.stderr or p.stdout)[-400:])
     rtl._run(["vvp", "-n", "sim"], d, timeout=3600)
-    out = Path(d, "pred.txt").read_text().split() if Path(d, "pred.txt").is_file() else []
-    return [int(v) if v.isdigit() else -1 for v in out]
+
+
+def _read(d: str, name: str) -> list[int]:
+    f = Path(d, name)
+    return [int(v) if v.isdigit() else -1 for v in f.read_text().split()] if f.is_file() else []
+
+
+def _run_chip(net: dict, netlist: str, d: str) -> list[int]:
+    """Simulates the synthesized gates of the imprinted chip on every test input; returns its predicted classes."""
+    _, _, cb = _sizes(net)
+    if net.get("kind") == "lm":
+        ctx, rows = net["ctx"], net["test_ctx"]
+        Path(d, "inputs.hex").write_text("\n".join(f"{v:x}" for r in rows for v in r) + "\n")
+        ports = ", ".join(f".c{p}(c{p})" for p in range(ctx))
+        regs = [f"  reg [4:0] c{p};" for p in range(ctx)]
+        load = [f"      c{p} = mem[n * {ctx} + {p}];" for p in range(ctx)]
+        width, per = 5, ctx
+    else:
+        n_in, _, _ = _sizes(net)
+        rows = net["test_x"]
+        Path(d, "inputs.hex").write_text("\n".join(f"{v:x}" for r in rows for v in r) + "\n")
+        ports = ", ".join(f".x{i}(x{i})" for i in range(n_in))
+        regs = [f"  reg [{net['xbits'] - 1}:0] x{i};" for i in range(n_in)]
+        load = [f"      x{i} = mem[n * {n_in} + {i}];" for i in range(n_in)]
+        width, per = net["xbits"], n_in
+    tb = ["`timescale 1ns/1ps", "module tb;", f"  reg [{width - 1}:0] mem [0:{len(rows) * per - 1}];", *regs,
+          f"  wire [{cb - 1}:0] cls;", "  integer n, f;", f"  imprint dut({ports}, .cls(cls));",
+          "  initial begin", '    $readmemh("inputs.hex", mem);', '    f = $fopen("pred.txt", "w");',
+          f"    for (n = 0; n < {len(rows)}; n = n + 1) begin", *load, '      #1 $fdisplay(f, "%0d", cls);', "    end",
+          "    $fclose(f);", "    $finish;", "  end", "endmodule"]
+    _simulate(d, netlist, tb)
+    return _read(d, "pred.txt")
+
+
+def _generate_on_chip(net: dict, netlist: str, d: str, steps: int = 80) -> list[int]:
+    """The language-model chip writing on its own: its output is fed back as the newest input character, every step,
+    all at gate level (greedy, like the integer model's generation)."""
+    ctx = net["ctx"]
+    _, _, cb = _sizes(net)
+    init = [f"    c{p} = 5'd{net['prompt'][p]};" for p in range(ctx)]
+    shift = [f"      c{p} = c{p + 1};" for p in range(ctx - 1)] + [f"      c{ctx - 1} = cls;"]
+    tb = ["`timescale 1ns/1ps", "module tb;", *[f"  reg [4:0] c{p};" for p in range(ctx)], f"  wire [{cb - 1}:0] cls;",
+          "  integer n, f;", f"  imprint dut({', '.join(f'.c{p}(c{p})' for p in range(ctx))}, .cls(cls));",
+          "  initial begin", '    f = $fopen("gen.txt", "w");', *init,
+          f"    for (n = 0; n < {steps}; n = n + 1) begin", '      #1 $fdisplay(f, "%0d", cls);', *shift, "    end",
+          "    $fclose(f);", "    $finish;", "  end", "endmodule"]
+    _simulate(d, netlist, tb)
+    return _read(d, "gen.txt")
+
+
+def train_lm(body: dict) -> dict:
+    """The tiny character language model, trained and quantized (cached by its settings)."""
+    from . import quantlab, weights
+    p = {"hidden": _num(body, "hidden", 8, 128, 64), "ctx": _num(body, "ctx", 1, 6, 3), "wbits": _num(body, "wbits", 2, 8, 4),
+         "abits": _num(body, "abits", 2, 8, 4), "seed": _num(body, "seed", 0, 2**31 - 1, 0)}
+    if not (quantlab.TEXT.is_file() and weights.CALIB.is_file()):
+        raise RuntimeError("The language model trains on WikiText-2: run one quality test or quantization first so Blocky downloads it")
+    key = hashlib.sha256(json.dumps(p, sort_keys=True).encode()).hexdigest()[:16]
+    cache = config.DATA_DIR / "imprint" / f"lm-{key}.json"
+    if cache.is_file():
+        return json.loads(cache.read_text())
+    if not torchlab.PY.is_file():
+        raise RuntimeError("Training needs the PyTorch environment (scripts/setup-ml.sh)")
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    args = [str(torchlab.PY), str(TOOLS / "imprint_lm_train.py"), "--train", str(weights.CALIB), "--test", str(quantlab.TEXT),
+            "--out", str(cache)] + [f"--{k}={v}" for k, v in p.items()]
+    r = subprocess.run(args, capture_output=True, text=True, timeout=3600)
+    if r.returncode or not cache.is_file():
+        raise RuntimeError("Training failed: " + (r.stderr or r.stdout)[-500:])
+    return json.loads(cache.read_text())
+
+
+def run_lm(body: dict) -> dict:
+    """A tiny language model imprinted into logic: next-character accuracy of its gates on real test text, and the
+    text it writes on its own, compared character by character with the integer model."""
+    st = rtl.status()
+    if not st["ready"] or not shutil.which("iverilog"):
+        raise RuntimeError("Imprinting needs Yosys, Icarus Verilog and the sky130 standard cells")
+    net = train_lm(body)
+    alpha = net["alphabet"]
+    # Gate-level simulation of the whole chip is slow (every cell, every character): the chip reads the first
+    # `gate_chars` test characters; the integer model's accuracy is over the whole test text.
+    k = _num(body, "gate_chars", 50, 4000, 1000)
+    chipnet = {**net, "test_ctx": net["test_ctx"][:k]}
+    with tempfile.TemporaryDirectory(prefix="blocky-imprint-") as d:
+        v = verilog_imprinted(net)
+        res, _, netlist = rtl.yosys(v, "imprint", d, timeout=3600)
+        pred = _run_chip(chipnet, netlist, d)
+        gen = _generate_on_chip(net, netlist, d)
+    y, ref = net["test_y"][:k], net["int_pred"][:k]
+    n = len(y)
+    text = lambda codes: "".join(alpha[c] if 0 <= c < len(alpha) else "?" for c in codes)  # noqa: E731
+    cp = res.get("critical_path_s")
+    return {
+        "network": {k: net[k] for k in ("hidden", "ctx", "wbits", "abits", "seed", "shift", "train_size", "test_size", "zero_weights", "weights", "data")},
+        "alphabet": alpha, "float_accuracy": net["float_accuracy"], "int_accuracy": net["int_accuracy"],
+        "chip_accuracy": sum(1 for p, t in zip(pred, y) if p == t) / n if len(pred) == n else None,
+        "chip_matches_integer_model": sum(1 for p, r in zip(pred, ref) if p == r) / n if len(pred) == n else None,
+        "chip_ran_on": len(pred), "integer_accuracy_same_chars": sum(1 for r, t in zip(ref, y) if r == t) / n if n else None,
+        "imprinted": res, "characters_per_s": 1 / cp if cp else None,
+        # The chip sees only its last ctx characters of the prompt.
+        "prompt": "…" + text(net["prompt"]), "chip_text": text(gen), "integer_text": text(net["int_generation"]),
+        "generation_matches": gen == net["int_generation"],
+        "scope": "Next-character prediction from the last few characters only (no long memory), greedy. Cell area and "
+                 "critical path before placement and routing; no power yet.",
+    }
 
 
 def run(body: dict) -> dict:
@@ -198,14 +313,15 @@ _jobs: dict[int, dict] = {}
 def start(body: dict) -> int:
     import threading
     import time
-    train_args = {k: body.get(k) for k in ("hidden", "wbits", "abits", "xbits", "seed") if body.get(k) is not None}
+    lm = body.get("model") == "lm"
+    train_args = {k: body.get(k) for k in ("hidden", "wbits", "abits", "xbits", "seed", "ctx") if body.get(k) is not None}
     train_args.update(programmable=bool(body.get("programmable", True)))
     jid = max(_jobs, default=0) + 1
     _jobs[jid] = {"id": jid, "status": "running", "step": "training the network", "started": time.time(), "result": None, "error": None}
 
     def go():
         try:
-            _jobs[jid]["result"] = run(train_args)
+            _jobs[jid]["result"] = run_lm(train_args) if lm else run(train_args)
             _jobs[jid]["status"] = "done"
         except Exception as e:  # noqa: BLE001 (shown on the page)
             _jobs[jid].update(status="error", error=str(e)[:500])

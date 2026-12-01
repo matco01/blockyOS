@@ -459,7 +459,26 @@ they age; RRAM-like 16-level cells (illustrative, no drift in this model): 88.2 
 stuck devices. The digital imprint stays at 95.8 % forever. Test (PyTorch, in CI's PyTorch job): with ideal devices
 and converters a hand-made network classifies exactly like the integer arithmetic; with programming noise, worse.
 
-Next: power from switching activity (needs a placed design), and a tiny language model's layer imprinted.
+**Built: a tiny language model imprinted into logic** (`imprint.run_lm`, `torch_tools/imprint_lm_train.py`; *A tiny
+language model* in the imprint view). A layer of SmolLM2 has about 900,000 weights: far too many to synthesize as
+constant logic here. So the smallest real language model instead: it reads the last `ctx` characters (default 3) of
+lower-cased English in a 32-symbol alphabet as one-hot inputs, and predicts the next character (64 hidden units,
+ReLU, 4-bit weights and activations, quantization-aware). Trained on a 400,000-character WikiText-2 training excerpt,
+tested on the test split. On the chip, a decoder turns each 5-bit character code into one-hot bits; a one-hot input
+times a constant weight is the weight or nothing, so the first layer becomes a sum of table entries. The synthesized
+gates run on real test text, then **write on their own**: each predicted character is fed back as the newest input
+(greedy), all at gate level.
+
+First result (seed 0): float 41.0 %, integer 37.1 % next-character accuracy; **the chip's gates: 37.1 % on 4,000
+characters of test text, the same prediction as the integer model on every character**; written from "…of":
+"the ser the ser the ser…", identical to the integer model's text. 117,027 cells, 0.62 mm², 41 ns critical path
+(about 24 million characters per second); 1,887 of the 8,192 weights are zero. Three characters of memory make it
+repeat itself, as the earliest character models did. The gate-level simulation is slow (the 4,000 characters took
+about 45 minutes), so the chip reads the first 1,000 test characters by default (`gate_chars`). Test: a hand-made
+character model's gates predict every test context and write 12 characters exactly like the Python arithmetic.
+
+Next: power from switching activity (needs a placed design); longer memory (more context characters, or a recurrent
+state the chip keeps between characters).
 
 ## Papers that seed the Papers tab
 
