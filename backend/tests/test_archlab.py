@@ -145,6 +145,13 @@ def test_hardware_project(api):
     saved = api.post(f"/api/hwprojects/{pid}/runs", json={"level": "logic", "label": "8-bit multiplier", "results": {"gates": 400}}).json()
     assert api.get(f"/api/hwprojects/{pid}/runs/{saved['id']}").json()["results"] == {"gates": 400}
     assert len(api.get(f"/api/hwprojects/{pid}").json()["runs"]) == 3
+    # A layout from the Chip levels tab: the list shows its own numbers, not the architecture's.
+    lay = {"design": "mac", "fmax_hz": 3e8, "power_w": {"total": 0.008}, "drc_violations": 0, "detail_routed": True,
+           "layout": {"die_um": [0, 0, 100, 50], "cells_total": 900}}
+    api.post(f"/api/hwprojects/{pid}/runs", json={"level": "layout", "label": "MAC layout", "results": lay})
+    h = next(r for r in api.get(f"/api/hwprojects/{pid}").json()["runs"] if r["level"] == "layout")["results"]
+    assert h["die_um2"] == 5000 and h["power_w"] == 0.008 and h["fmax_hz"] == 3e8 and h["drc_violations"] == 0
+    assert api.post(f"/api/hwprojects/{pid}/runs", json={"level": "nope", "results": {}}).status_code == 400
 
     # Deleting a design keeps its runs; a model project isn't a hardware project.
     assert api.delete(f"/api/hwprojects/{pid}/designs/{child}").status_code == 200

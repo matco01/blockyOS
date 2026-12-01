@@ -29,10 +29,15 @@ def _lib_dir() -> Path:
     return silicon.pdk_root() / "sky130A" / "libs.ref" / LIB
 
 
+def _openroad() -> str | None:
+    from . import layout  # layout imports this module
+    return layout.openroad()
+
+
 def status() -> dict:
     lib = _lib_dir() / "lib" / CORNER_LIB
     return {"yosys": shutil.which("yosys"), "iverilog": shutil.which("iverilog"), "liberty": str(lib) if lib.is_file() else None,
-            "openroad": shutil.which("openroad"), "ready": bool(shutil.which("yosys") and lib.is_file()),
+            "openroad": _openroad(), "ready": bool(shutil.which("yosys") and lib.is_file()),
             "install": None if lib.is_file() else "rerun the installer (adds the sky130_fd_sc_hd standard cells)"}
 
 

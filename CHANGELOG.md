@@ -7,6 +7,8 @@ with each release. Results are only comparable within one protocol version.
 ## [Unreleased]
 
 ### Added
+- **Every Chip Studio level inside hardware projects.** A *Chip levels* tab holds transistors, circuit, logic, synthesis,
+  imprint, layout and chip; layout and imprint results are saved into the project as runs, listed with their own numbers.
 - **Real layouts with OpenROAD.** Synthesized designs placed, given a power grid and a clock tree, and routed with
   real metal on sky130: die size, timing with wire parasitics, power (from the chip's own measured input switching
   for imprinted networks), design-rule check, and the layout drawn in the browser. OpenROAD comes from conda-eda

@@ -107,7 +107,7 @@ The model reads real text on the chip and on exact hardware. Blocky reports how 
 ];
 
 /** Transistors: draw your own circuit, or run the ready-made studies (SRAM, 1T1R, SAR ADC, inverter). */
-function TransistorLevel({ pro }: { pro: boolean }) {
+export function TransistorLevel({ pro }: { pro: boolean }) {
   const [view, setView] = useState<"draw" | "studies" | "trust">("draw");
   return (
     <div className="si">

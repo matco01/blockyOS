@@ -30,7 +30,7 @@ class HwDesignPatch(BaseModel):
 
 
 class HwRunIn(BaseModel):
-    level: str = Field(description="circuit, logic or chip (the architecture level has its own endpoint)")
+    level: str = Field(description="transistor, circuit, logic, synthesis, imprint, layout or chip (architecture has its own endpoint)")
     label: str = Field("", max_length=200)
     config: dict = {}
     results: dict
@@ -82,7 +82,7 @@ def hw_compare(pid: int, body: dict):
 
 @router.post("/api/hwprojects/{pid}/runs")
 def hw_run_save(pid: int, body: HwRunIn):
-    """Files a circuit, logic or chip result from Chip Studio into the project."""
+    """Files a result from a Chip Studio level into the project."""
     return {"id": _do(hwprojects.save_run, pid, body.level, body.label, body.config, body.results, body.design_id)}
 
 

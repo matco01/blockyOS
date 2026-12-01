@@ -7,6 +7,7 @@ import { useEffect, useState } from "react";
 import { Check, Fingerprint, Loader2, Play } from "lucide-react";
 import { api } from "./api";
 import { si } from "./ArchLevel";
+import { SaveToProject } from "./projectsave";
 
 type Synth = { cells: number; flops: number; area_um2: number | null; critical_path_s: number | null; by_type: Record<string, number> };
 type Result = {
@@ -85,6 +86,7 @@ function DigitImprint({ tabs }: { tabs: React.ReactNode }) {
                 <div><b>{si((r.imprinted.area_um2 ?? 0) * 1e-12, "m²")}</b><span>imprinted chip: {r.imprinted.cells.toLocaleString()} cells</span></div>
                 <div><b>{si(r.inferences_per_s, "/s")}</b><span>digits per second (critical path {si(r.imprinted.critical_path_s, "s")})</span></div>
               </div>
+              <SaveToProject level="imprint" label={`Imprinted digit reader, ${r.network.hidden} hidden, ${r.network.wbits}-bit`} config={{ model: "digits", ...cfg }} results={r as unknown as Record<string, unknown>} />
               <dl className="arch-dl">
                 <dt>Accuracy in floating point</dt><dd>{pct(r.float_accuracy)}</dd>
                 <dt>With {r.network.wbits}-bit weights, {r.network.abits}-bit activations</dt><dd>{pct(r.int_accuracy)}</dd>
@@ -240,6 +242,7 @@ function LmImprint({ tabs }: { tabs: React.ReactNode }) {
                 <div><b>{si((r.imprinted.area_um2 ?? 0) * 1e-12, "m²")}</b><span>{r.imprinted.cells.toLocaleString()} cells</span></div>
                 <div><b>{si(r.characters_per_s, "/s")}</b><span>characters per second (critical path {si(r.imprinted.critical_path_s, "s")})</span></div>
               </div>
+              <SaveToProject level="imprint" label={`Imprinted language model, ${r.network.ctx} characters, ${r.network.hidden} hidden`} config={{ model: "lm", ...cfg }} results={r as unknown as Record<string, unknown>} />
               <h4 className="im-h">What the chip wrote, on its own</h4>
               <p className="im-text"><span className="muted">{r.prompt}</span>{r.chip_text}</p>
               <p className="row-sub">{r.generation_matches ? <><Check className="rtl-ok" /> Identical to the integer model's text, character by character.</> : "Differs from the integer model's text."}</p>

@@ -40,7 +40,7 @@ CREATE TABLE IF NOT EXISTS hw_papers (
     notes       TEXT NOT NULL DEFAULT ''
 );
 """
-LEVELS = ("architecture", "circuit", "logic", "chip")
+LEVELS = ("architecture", "circuit", "logic", "chip", "transistor", "synthesis", "imprint", "layout")
 
 # The papers a new hardware project starts with (docs/HARDWARE_PROJECTS.md); each can be edited or removed.
 SEED_PAPERS = [
@@ -123,6 +123,16 @@ def _headline(level: str, res: dict) -> dict:
                 "live_share": res.get("live_share"), "bottleneck": res.get("bottleneck"), "fits": res.get("fits")}
     if level == "architecture" and "series" in res:
         return {"sweep": res.get("vary"), "series": len(res["series"])}
+    if level == "layout":
+        die = (res.get("layout") or {}).get("die_um") or [0, 0, 0, 0]
+        return {"design": res.get("design"), "die_um2": (die[2] - die[0]) * (die[3] - die[1]), "fmax_hz": res.get("fmax_hz"),
+                "power_w": (res.get("power_w") or {}).get("total"), "period_ns": res.get("period_ns"),
+                "drc_violations": res.get("drc_violations"), "detail_routed": res.get("detail_routed")}
+    if level == "imprint":
+        syn = res.get("imprinted") or {}
+        return {"chip_accuracy": res.get("chip_accuracy"), "chip_matches_integer_model": res.get("chip_matches_integer_model"),
+                "area_um2": syn.get("area_um2"), "cells": syn.get("cells"),
+                "per_s": res.get("inferences_per_s") or res.get("characters_per_s")}
     return {k: v for k, v in res.items() if isinstance(v, (int, float, str, bool)) or v is None}
 
 

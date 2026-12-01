@@ -555,6 +555,8 @@ export const api = {
   hwArchitecture: (pid: number, body: unknown) => json<{ id: number; results: ArchResult | ArchSweep }>(`/api/hwprojects/${pid}/architecture`, send("POST", body)),
   hwCompare: (pid: number, body: unknown) => json<HwCompare>(`/api/hwprojects/${pid}/compare`, send("POST", body)),
   hwRunGet: (pid: number, rid: number) => json<HwRun>(`/api/hwprojects/${pid}/runs/${rid}`),
+  hwRunSave: (pid: number, body: { level: string; label: string; config: Record<string, unknown>; results: Record<string, unknown>; design_id?: number | null }) =>
+    json<{ id: number }>(`/api/hwprojects/${pid}/runs`, send("POST", body)),
   hwRunDelete: (pid: number, rid: number) => json(`/api/hwprojects/${pid}/runs/${rid}`, { method: "DELETE" }),
   hwCanvas: (pid: number) => json<CanvasGraph>(`/api/hwprojects/${pid}/canvas`),
   hwCanvasPut: (pid: number, g: CanvasGraph) => json(`/api/hwprojects/${pid}/canvas`, send("PUT", g)),

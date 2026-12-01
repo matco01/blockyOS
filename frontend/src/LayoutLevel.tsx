@@ -7,6 +7,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Loader2, Maximize, Play } from "lucide-react";
 import { api } from "./api";
 import { si } from "./ArchLevel";
+import { SaveToProject } from "./projectsave";
 
 type Layout = { die_um: number[]; cells: [number, number, number, number, string][]; cells_total: number; segments: [string, number, number, number, number][];
   segments_total: number; layers: string[]; cell_kinds: Record<string, number> };
@@ -96,6 +97,10 @@ export default function LayoutLevel() {
                 {r.synthesis?.critical_path_s && r.fmax_hz && <><dt>Speed: synthesis guess → with wires</dt><dd>{si(1 / r.synthesis.critical_path_s, "Hz")} → {si(r.fmax_hz, "Hz")}</dd></>}
                 <dt>Cells placed · wire segments</dt><dd>{r.layout.cells_total.toLocaleString()} · {r.layout.segments_total.toLocaleString()}</dd>
               </dl>
+              {/* The drawing (every cell and wire) stays out of the project: the numbers and the cell counts go in. */}
+              <SaveToProject level="layout" label={`Layout: ${d.label.replace(/ \(.*\)$/, "")}`}
+                config={{ ...d.body, detailed, period_ns: r.period_ns }}
+                results={{ ...r, layout: { die_um: r.layout.die_um, cells_total: r.layout.cells_total, segments_total: r.layout.segments_total, layers: r.layout.layers, cell_kinds: r.layout.cell_kinds } }} />
             </>
           )}
         </section>

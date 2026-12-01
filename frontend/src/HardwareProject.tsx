@@ -3,17 +3,25 @@
  * with the one it came from, and the papers behind the work. Spec: docs/HARDWARE_PROJECTS.md, stage 1a.
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ArrowLeft, BookOpen, Cpu, ExternalLink, GitBranch, Pencil, Plus, Trash2 } from "lucide-react";
+import { ArrowLeft, Atom, Binary, BookOpen, CircuitBoard, Cpu, ExternalLink, Fingerprint, GitBranch, LayoutGrid, Pencil, Plus, Trash2, Waves } from "lucide-react";
 import { api, ArchCase, ArchDesign, ArchMemory, ArchPresets, HwCompare, HwDesign, HwPaper, HwRun, Project } from "./api";
 import ArchLevel, { ChipChoice, si } from "./ArchLevel";
+import CircuitLevel from "./CircuitLevel";
+import { TransistorLevel } from "./ChipStudio";
 import HardwareCanvas from "./HardwareCanvas";
+import HardwareLab from "./HardwareLab";
+import ImprintLevel from "./ImprintLevel";
+import LayoutLevel from "./LayoutLevel";
+import LogicLevel from "./LogicLevel";
+import { ProjectSave, ProjectSaver } from "./projectsave";
+import RtlLevel from "./RtlLevel";
 import StudiesTab from "./StudiesTab";
 import { Tabs, useMode } from "./ui";
 import "./chipstudio.css";
 import "./hwproject.css";
 
-type Tab = "canvas" | "studies" | "overview" | "designs" | "simulate" | "compare" | "papers";
-const TABS: Tab[] = ["canvas", "studies", "overview", "designs", "simulate", "compare", "papers"];
+type Tab = "canvas" | "levels" | "studies" | "overview" | "designs" | "simulate" | "compare" | "papers";
+const TABS: Tab[] = ["canvas", "levels", "studies", "overview", "designs", "simulate", "compare", "papers"];
 const PLACEMENT: Record<string, string> = { streamed: "Weights streamed from memory", resident: "Weights held on chip", in_memory: "Weights in memory arrays (never move)" };
 
 export default function HardwareProject({ project, back, reload }: { project: Project; back: () => void; reload: () => void }) {
@@ -32,6 +40,12 @@ export default function HardwareProject({ project, back, reload }: { project: Pr
   const [name, setName] = useState(""), [goal, setGoal] = useState("");
   const load = useCallback(() => api.hw(project.id).then((x) => { setHw(x); setErr(""); }).catch((e) => setErr((e as Error).message)), [project.id]);
   useEffect(() => { load(); }, [load]);
+
+  const [levelsOpened, setLevelsOpened] = useState(false);
+  useEffect(() => { if (tab === "levels") setLevelsOpened(true); }, [tab]);
+  const saver: ProjectSaver = useCallback(async (level, label, config, results) => {
+    await api.hwRunSave(project.id, { level, label, config, results }); await load();
+  }, [project.id, load]);
 
   const chips: ChipChoice[] = useMemo(() => (hw?.designs ?? []).map((d) => ({ key: `design:${d.id}`, label: d.name, design: d.design })), [hw]);
 
@@ -66,6 +80,7 @@ export default function HardwareProject({ project, back, reload }: { project: Pr
 
       <Tabs value={tab} onChange={setTab} tabs={[
         { id: "canvas", label: "Canvas" },
+        { id: "levels", label: "Chip levels" },
         { id: "studies", label: "Studies" },
         { id: "overview", label: "Overview" },
         { id: "designs", label: "Designs", badge: hw?.designs.length || null },
@@ -76,6 +91,9 @@ export default function HardwareProject({ project, back, reload }: { project: Pr
       {err && <p className="error" role="alert">{err}</p>}
       {!hw && !err && <p role="status">Loading…</p>}
 
+      {/* Mounted once opened and then only hidden, so a running layout or imprint keeps its job when you switch tabs. */}
+      {hw && levelsOpened && <div hidden={tab !== "levels"}><ProjectSave.Provider value={saver}><Levels pro={pro} /></ProjectSave.Provider>
+        <Runs pid={project.id} runs={hw.runs} designs={hw.designs} reload={load} /></div>}
       {hw && tab === "studies" && <div className="hwp-studies"><StudiesTab pid={project.id} pro={pro} /></div>}
       {hw && tab === "canvas" && <HardwareCanvas pid={project.id} designs={hw.designs} pro={pro} onSaved={load} />}
       {hw && tab === "overview" && <Overview hw={hw} go={setTab} />}
@@ -98,9 +116,8 @@ export default function HardwareProject({ project, back, reload }: { project: Pr
           <Runs pid={project.id} runs={hw.runs} designs={hw.designs} reload={load} />
           <section className="cs-chip hwp-levels">
             <h3 className="arch-h">The other levels</h3>
-            <p className="row-sub">The circuit level (a crossbar in ngspice), the logic level (gates) and the chip level (a real model on a simulated chip)
-              are in <a href="#/hardware">Chip Studio</a>. Coming next here: transistor circuits on a real process (SkyWater 130 nm), Verilog to layout,
-              and the numbers from those levels feeding these designs.</p>
+            <p className="row-sub">Transistors on a real process, circuits, gates, synthesis, imprinted networks, real layouts and a model on a simulated chip
+              are under <a href="#" onClick={(e) => { e.preventDefault(); setTab("levels"); }}>Chip levels</a>; layout and imprint results can be saved here.</p>
           </section>
         </>
       )}
@@ -298,26 +315,84 @@ function DesignEditor({ pid, parent, start, pro, done }: { pid: number; parent: 
 
 // ---------- Runs ----------
 
+/** One line per saved run, in the terms of its level. */
+function runSummary(r: HwRun): string {
+  const h = r.results as Record<string, number | string | boolean | null | undefined>;
+  const n = (k: string) => (typeof h[k] === "number" ? (h[k] as number) : null);
+  const pct = (x: number | null) => (x == null ? "–" : `${(x * 100).toFixed(1)}%`);
+  if (r.level === "architecture") {
+    if (h.sweep) return `sweep over ${h.sweep}`;
+    return `${si(n("tokens_per_s"))} tok/s · ${si(n("energy_j"), "J")}/token · ${pct(n("live_share"))} left if weights stay · ${h.fits === false ? "doesn't fit" : "fits"}`;
+  }
+  if (r.level === "layout") {
+    const a = n("die_um2");
+    return `${a != null ? si(a * 1e-12, "m²") : "–"} die · ${si(n("fmax_hz"), "Hz")} · ${si(n("power_w"), "W")} · `
+      + (h.detail_routed === false ? "not detail-routed" : `${n("drc_violations") ?? "–"} DRC violations`);
+  }
+  if (r.level === "imprint") {
+    const a = n("area_um2");
+    return `${pct(n("chip_accuracy"))} right on the gates · matches integer model ${pct(n("chip_matches_integer_model"))} · `
+      + `${n("cells")?.toLocaleString() ?? "–"} cells · ${a != null ? si(a * 1e-12, "m²") : "–"} · ${si(n("per_s"), "/s")}`;
+  }
+  const parts = Object.entries(h).filter(([, v]) => typeof v === "number" || typeof v === "string").slice(0, 4);
+  return parts.map(([k, v]) => `${k.replace(/_/g, " ")} ${typeof v === "number" ? si(v) : v}`).join(" · ") || "–";
+}
+
 function Runs({ pid, runs, designs, reload }: { pid: number; runs: HwRun[]; designs: HwDesign[]; reload: () => void }) {
   if (runs.length === 0) return null;
   return (
     <section className="cs-chip">
       <h3 className="arch-h">Saved runs</h3>
       <table className="arch-table">
-        <thead><tr><th>Run</th><th>Design</th><th>tok/s</th><th>Energy/token</th><th>Left if weights stay</th><th>Fits</th><th /></tr></thead>
+        <thead><tr><th>Run</th><th>Level</th><th>Design</th><th>Result</th><th /></tr></thead>
         <tbody>{runs.map((r) => {
-          const h = r.results as { tokens_per_s?: number; energy_j?: number; live_share?: number; fits?: boolean; sweep?: string; series?: number };
+          const h = r.results as { series?: number };
           return (
             <tr key={r.id}>
-              <td>{r.label}</td><td>{designs.find((d) => d.id === r.design_id)?.name ?? (h.series ? `${h.series} designs` : "–")}</td>
-              <td>{si(h.tokens_per_s)}</td><td>{si(h.energy_j, "J")}</td><td>{h.live_share != null ? `${(h.live_share * 100).toFixed(1)}%` : "–"}</td>
-              <td>{h.fits == null ? "–" : h.fits ? "yes" : "no"}</td>
+              <td>{r.label}</td><td>{r.level}</td><td>{designs.find((d) => d.id === r.design_id)?.name ?? (h.series ? `${h.series} designs` : "–")}</td>
+              <td>{runSummary(r)}</td>
               <td><button className="icon-btn danger" title="Delete this run" onClick={async () => { if (confirm("Delete this run?")) { await api.hwRunDelete(pid, r.id); reload(); } }}><Trash2 /></button></td>
             </tr>
           );
         })}</tbody>
       </table>
     </section>
+  );
+}
+
+// ---------- Chip levels: every Chip Studio level inside the project ----------
+
+type LevelId = "silicon" | "circuit" | "logic" | "synth" | "imprint" | "layout" | "chip";
+const PROJECT_LEVELS: { id: LevelId; name: string; sub: string; icon: typeof Cpu }[] = [
+  { id: "silicon", name: "Transistors", sub: "sky130 circuits", icon: Atom },
+  { id: "circuit", name: "Circuit", sub: "crossbar physics", icon: Waves },
+  { id: "logic", name: "Logic", sub: "gates", icon: Binary },
+  { id: "synth", name: "Synthesis", sub: "real cells", icon: CircuitBoard },
+  { id: "imprint", name: "Imprint", sub: "AI in the logic", icon: Fingerprint },
+  { id: "layout", name: "Layout", sub: "placed and routed", icon: LayoutGrid },
+  { id: "chip", name: "Chip", sub: "a real model", icon: Cpu },
+];
+
+function Levels({ pro }: { pro: boolean }) {
+  const [level, setLevel] = useState<LevelId>("synth");
+  return (
+    <div className="hwp-levels-tab">
+      <nav className="cs-levels" aria-label="Level">
+        {PROJECT_LEVELS.map((l) => (
+          <button key={l.id} type="button" className={level === l.id ? "on" : ""} aria-current={level === l.id ? "page" : undefined} onClick={() => setLevel(l.id)}>
+            <l.icon aria-hidden /><span><b>{l.name}</b><small>{l.sub}</small></span>
+          </button>
+        ))}
+      </nav>
+      {/* All stay mounted once shown, so each keeps its circuit and its running job. */}
+      <div hidden={level !== "silicon"}><TransistorLevel pro={pro} /></div>
+      <div hidden={level !== "circuit"}><CircuitLevel lesson={null} pro={pro} /></div>
+      <div hidden={level !== "logic"}><LogicLevel lesson={null} pro={pro} /></div>
+      <div hidden={level !== "synth"}><RtlLevel pro={pro} /></div>
+      <div hidden={level !== "imprint"}><ImprintLevel /></div>
+      <div hidden={level !== "layout"}><LayoutLevel /></div>
+      <div hidden={level !== "chip"}><div className="cs-chip"><HardwareLab embedded /></div></div>
+    </div>
   );
 }
 
