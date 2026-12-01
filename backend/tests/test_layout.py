@@ -94,3 +94,34 @@ exec sleep 30
     r = layout.place_and_route("", "t", period_ns=10.0, detailed=True, timeout=2)
     assert r["detail_routed"] is False and "didn't finish" in r["note"]
     assert r["worst_slack_ns"] == 1.5 and r["layout"]["cells_total"] == 1
+
+
+def test_measured_power_weights_each_cell_by_its_own_switching():
+    netlist = r"""module t(a, y);
+  sky130_fd_sc_hd__inv_1 _1_ (
+    .A(a),
+    .Y(\u_0.n [2] )
+  );
+  sky130_fd_sc_hd__fa_1 _2_ (.A(a), .B(a), .CIN(a), .COUT(_7_), .SUM(_8_));
+endmodule
+"""
+    log = """BLOCKY_P0
+ 1e-6 0 1e-9 1.001e-06 _1_
+ 2e-6 0 2e-9 2.002e-06 _2_
+ 5e-6 0 0 5e-06 clkbuf_0_clk
+BLOCKY_P1
+ 3e-6 4e-6 1e-9 7.001e-06 _1_
+ 6e-6 8e-6 2e-9 1.4002e-05 _2_
+ 5e-6 0 0 5e-06 clkbuf_0_clk
+BLOCKY_PEND
+"""
+    # The inverter's output toggled half the cycles; the adder's two outputs 0.2 and 0.6 (mean 0.4); the clock buffer
+    # isn't in the simulation and keeps its activity-0 power.
+    act = {"\\u_0.n[2]": 0.5, "_7_": 0.2, "_8_": 0.6}
+    r = layout.measured_power(log, netlist, [act, {k: 0.0 for k in act}])
+    busy, idle = r["sets"]
+    assert busy["internal"] == pytest.approx(1e-6 + 0.5 * 2e-6 + 2e-6 + 0.4 * 4e-6 + 5e-6)
+    assert busy["switching"] == pytest.approx(0.5 * 4e-6 + 0.4 * 8e-6)
+    assert idle["total"] == pytest.approx(1e-6 + 2e-6 + 5e-6 + 3e-9)
+    assert r["cells"] == 3 and r["cells_measured"] == 2
+    assert "report_power -digits 8 -instances" in layout._script("t", True, 10.0, 40, False, {"a": 1.0}, per_cell=True)

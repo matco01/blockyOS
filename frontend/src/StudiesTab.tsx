@@ -11,7 +11,7 @@ import { si } from "./ArchLevel";
 import { Schematic, TEMPLATES } from "./SchematicEditor";
 import "./hwproject.css";
 
-type Kind = "schematic" | "sram" | "1t1r" | "sar" | "architecture" | "synthesis" | "model";
+type Kind = "schematic" | "sram" | "1t1r" | "sar" | "architecture" | "synthesis" | "model" | "accelerator" | "accelerator_chip";
 type Metric = { id: string; label: string; unit?: string; path?: string; type?: string; net?: string; level?: number; edge?: string; after?: number; t?: number };
 type Spec = { kind: Kind; base: Record<string, unknown>; vary: { key: string; values: (number | string)[] }; series?: { key: string; values: (number | string)[] } | null; metrics: Metric[] };
 type Stat = { mean: number | null; sd: number | null; n: number; ci95: number | null };
@@ -22,7 +22,8 @@ type Study = { id: number; title: string; question: string; hypothesis: string; 
 type ListItem = { id: number; title: string; status: string; progress: string; points: number; spec: { kind: Kind; vary: string } };
 
 const KIND_NAMES: Record<Kind, string> = { schematic: "A circuit schematic (sky130)", sram: "SRAM column study", "1t1r": "1T1R compute column", sar: "SAR ADC",
-  architecture: "Architecture (model on a chip, per token)", synthesis: "Synthesis onto sky130 cells", model: "A real model on a simulated chip (hardware lab)" };
+  architecture: "Architecture (model on a chip, per token)", synthesis: "Synthesis onto sky130 cells", model: "A real model on a simulated chip (hardware lab)",
+  accelerator: "Accelerator ASIC: a model through a systolic array", accelerator_chip: "Accelerator ASIC: the full chip on a large model" };
 const parseList = (s: string) => s.split(/[,;\s]+/).map((x) => x.trim()).filter(Boolean).map((x) => (Number.isFinite(Number(x)) ? Number(x) : x));
 const MAX_SERIES = 4;
 
@@ -106,7 +107,7 @@ function NewStudy({ pid, pro, done }: { pid: number; pro: boolean; done: (id: nu
     const first = catalog[kind]?.[0];
     setMetrics(first ? [{ id: "m1", label: first.label, unit: first.unit, path: first.path }] : []);
     const v = { sram: ["rows", "16, 32, 64, 128"], "1t1r": ["w_ax", "0.42, 0.84, 1.68, 3.36"], sar: ["bits", "6, 8, 10"], architecture: ["context", "0, 1024, 8192, 65536"],
-      synthesis: ["bits", "4, 6, 8"], model: ["chip.adc_bits", "4, 6, 8"] }[kind];
+      synthesis: ["bits", "4, 6, 8"], model: ["chip.adc_bits", "4, 6, 8"], accelerator: ["rows", "2, 4, 8, 16"], accelerator_chip: ["batch", "1, 4, 16, 64, 256"] }[kind];
     if (v) { setVaryKey(v[0]); setVaryVals(v[1]); }
     setSeriesKey(""); setSeriesVals("");
   }, [kind, catalog]);
@@ -123,6 +124,11 @@ function NewStudy({ pid, pro, done }: { pid: number; pro: boolean; done: (id: nu
     }
     if (kind === "architecture") return [["context", "Context (tokens)"], ["batch", "Batch"], ["design", "Chip preset"], ["model", "Model preset"]];
     if (kind === "synthesis") return [["bits", "Bits per number"], ["inputs", "Inputs (dot products)"], ["kind", "Design (mac multiplier dot_programmable dot_constant)"]];
+    if (kind === "accelerator") return [["rows", "Array rows"], ["cols", "Array columns"], ["dataflow", "Dataflow (ws os)"], ["format", "Format (int4 int8)"],
+      ["batch", "Inputs per batch"], ["dram_bytes_per_cycle", "DRAM bytes per cycle"], ["weight_kb", "Weight buffer (KB)"], ["act_kb", "Activation buffer (KB)"],
+      ["out_kb", "Output buffer (KB)"], ["workload", "Workload (digits lm)"], ["seed", "Training seed"]];
+    if (kind === "accelerator_chip") return [["batch", "Batch"], ["rows", "Array side"], ["sram_mb", "On-chip SRAM (MB)"], ["dram_gbps", "DRAM bandwidth (GB/s)"],
+      ["context", "Context (tokens)"], ["model", "Model preset"], ["clock_hz", "Clock (Hz)"]];
     if (kind === "model") return [["chip.adc_bits", "ADC bits"], ["chip.dac_bits", "DAC bits"], ["chip.t_seconds", "Time after programming (s, drift)"],
       ["chip.tile_rows", "Tile rows"], ["chip.g_max_us", "Largest conductance (µS)"], ["chip.prog_noise.sigma", "Programming noise σ"],
       ["chip.read_noise.sigma", "Read noise σ"], ["chip.column_gain", "Column gain error (1T1R)"], ["chip.column_noise", "Column error spread (1T1R)"],
@@ -134,6 +140,8 @@ function NewStudy({ pid, pro, done }: { pid: number; pro: boolean; done: (id: nu
     if (kind === "schematic") return { schematic: source?.sch, analysis: source?.analysis, trials: chips, corner: "tt", temp_c: 27, seed: 1 };
     if (kind === "architecture") return { model: "transformer", design: "gpu_hbm", context: 4096, batch: 1 };
     if (kind === "synthesis") return { kind: "mac", bits: 8, inputs: 8 };
+    if (kind === "accelerator") return { rows: 8, cols: 8, dataflow: "ws", format: "int8", batch: 64, workload: "digits", dram_bytes_per_cycle: 8 };
+    if (kind === "accelerator_chip") return { rows: 128, dataflow: "ws", format: "int8", batch: 1, model: "transformer", sram_mb: 8, dram_gbps: 100, context: 2048 };
     if (kind === "model") return { checkpoint: ckpt, preset, trials: chips, chunks: 8, seed: 0 };
     return { ...(defaults[kind] ?? {}), trials: chips };
   };

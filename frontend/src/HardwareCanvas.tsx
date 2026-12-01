@@ -13,6 +13,7 @@ import { si } from "./ArchLevel";
 import CircuitLevel from "./CircuitLevel";
 import LogicLevel from "./LogicLevel";
 import RtlLevel from "./RtlLevel";
+import AcceleratorLevel from "./AcceleratorLevel";
 import SchematicEditor, { Schematic } from "./SchematicEditor";
 import SiliconLevel from "./SiliconLevel";
 import "./hwproject.css";
@@ -91,7 +92,7 @@ export default function HardwareCanvas({ pid, designs, pro, onSaved }: { pid: nu
   const [local, setLocal] = useState<{ file: string; name?: string }[]>([]);
   const [dive, setDive] = useState<string | null>(null);
   const [arrayView, setArrayView] = useState<"schematic" | "cells" | "crossbar">("schematic");
-  const [computeView, setComputeView] = useState<"synth" | "gates">("synth");
+  const [computeView, setComputeView] = useState<"synth" | "gates" | "accel">("synth");
   const [memView, setMemView] = useState<"schematic" | "study">("schematic");
   const [adcView, setAdcView] = useState<"schematic" | "study">("schematic");
   const [saveForm, setSaveForm] = useState<{ name: string; note: string; parent: number | null } | null>(null);
@@ -266,9 +267,11 @@ export default function HardwareCanvas({ pid, designs, pro, onSaved }: { pid: nu
             <div className="seg" role="tablist">
               <button role="tab" aria-selected={computeView === "synth"} className={computeView === "synth" ? "on" : ""} onClick={() => setComputeView("synth")}>Synthesized on sky130 cells</button>
               <button role="tab" aria-selected={computeView === "gates"} className={computeView === "gates" ? "on" : ""} onClick={() => setComputeView("gates")}>Gates, step by step</button>
+              <button role="tab" aria-selected={computeView === "accel"} className={computeView === "accel" ? "on" : ""} onClick={() => setComputeView("accel")}>Design it as an accelerator (systolic array)</button>
             </div>
             {computeView === "synth"
               ? <RtlLevel pro={pro} target={diveBlock.label} onApply={(x) => setParams(diveBlock.id, x)} />
+              : computeView === "accel" ? <AcceleratorLevel target={diveBlock.label} onApply={(x) => setParams(diveBlock.id, x)} />
               : <div className="cs"><LogicLevel lesson={null} pro={pro} /></div>}
           </>
         )}

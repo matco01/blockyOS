@@ -3,7 +3,7 @@
  * with the one it came from, and the papers behind the work. Spec: docs/HARDWARE_PROJECTS.md, stage 1a.
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ArrowLeft, Atom, Binary, BookOpen, CircuitBoard, Cpu, ExternalLink, Fingerprint, GitBranch, LayoutGrid, Pencil, Plus, Trash2, Waves } from "lucide-react";
+import { ArrowLeft, Atom, Binary, BookOpen, CircuitBoard, Cpu, ExternalLink, Fingerprint, GitBranch, Grid3x3, LayoutGrid, Pencil, Plus, Trash2, Waves } from "lucide-react";
 import { api, ArchCase, ArchDesign, ArchMemory, ArchPresets, HwCompare, HwDesign, HwPaper, HwRun, Project } from "./api";
 import ArchLevel, { ChipChoice, si } from "./ArchLevel";
 import CircuitLevel from "./CircuitLevel";
@@ -13,7 +13,8 @@ import HardwareLab from "./HardwareLab";
 import ImprintLevel from "./ImprintLevel";
 import LayoutLevel from "./LayoutLevel";
 import LogicLevel from "./LogicLevel";
-import { ProjectSave, ProjectSaver } from "./projectsave";
+import { ProjectDesign, ProjectSave, ProjectSaver } from "./projectsave";
+import AcceleratorLevel from "./AcceleratorLevel";
 import RtlLevel from "./RtlLevel";
 import StudiesTab from "./StudiesTab";
 import { Tabs, useMode } from "./ui";
@@ -45,6 +46,9 @@ export default function HardwareProject({ project, back, reload }: { project: Pr
   useEffect(() => { if (tab === "levels") setLevelsOpened(true); }, [tab]);
   const saver: ProjectSaver = useCallback(async (level, label, config, results) => {
     await api.hwRunSave(project.id, { level, label, config, results }); await load();
+  }, [project.id, load]);
+  const addDesign = useCallback(async (name: string, design: unknown) => {
+    await api.hwDesignAdd(project.id, { name, design, note: "From the accelerator level (scaled from a measured tile)" }); await load();
   }, [project.id, load]);
 
   const chips: ChipChoice[] = useMemo(() => (hw?.designs ?? []).map((d) => ({ key: `design:${d.id}`, label: d.name, design: d.design })), [hw]);
@@ -92,7 +96,7 @@ export default function HardwareProject({ project, back, reload }: { project: Pr
       {!hw && !err && <p role="status">Loading…</p>}
 
       {/* Mounted once opened and then only hidden, so a running layout or imprint keeps its job when you switch tabs. */}
-      {hw && levelsOpened && <div hidden={tab !== "levels"}><ProjectSave.Provider value={saver}><Levels pro={pro} /></ProjectSave.Provider>
+      {hw && levelsOpened && <div hidden={tab !== "levels"}><ProjectSave.Provider value={saver}><ProjectDesign.Provider value={addDesign}><Levels pro={pro} /></ProjectDesign.Provider></ProjectSave.Provider>
         <Runs pid={project.id} runs={hw.runs} designs={hw.designs} reload={load} /></div>}
       {hw && tab === "studies" && <div className="hwp-studies"><StudiesTab pid={project.id} pro={pro} /></div>}
       {hw && tab === "canvas" && <HardwareCanvas pid={project.id} designs={hw.designs} pro={pro} onSaved={load} />}
@@ -362,12 +366,13 @@ function Runs({ pid, runs, designs, reload }: { pid: number; runs: HwRun[]; desi
 
 // ---------- Chip levels: every Chip Studio level inside the project ----------
 
-type LevelId = "silicon" | "circuit" | "logic" | "synth" | "imprint" | "layout" | "chip";
+type LevelId = "silicon" | "circuit" | "logic" | "synth" | "accel" | "imprint" | "layout" | "chip";
 const PROJECT_LEVELS: { id: LevelId; name: string; sub: string; icon: typeof Cpu }[] = [
   { id: "silicon", name: "Transistors", sub: "sky130 circuits", icon: Atom },
   { id: "circuit", name: "Circuit", sub: "crossbar physics", icon: Waves },
   { id: "logic", name: "Logic", sub: "gates", icon: Binary },
   { id: "synth", name: "Synthesis", sub: "real cells", icon: CircuitBoard },
+  { id: "accel", name: "Accelerator", sub: "design an AI chip", icon: Grid3x3 },
   { id: "imprint", name: "Imprint", sub: "AI in the logic", icon: Fingerprint },
   { id: "layout", name: "Layout", sub: "placed and routed", icon: LayoutGrid },
   { id: "chip", name: "Chip", sub: "a real model", icon: Cpu },
@@ -389,6 +394,7 @@ function Levels({ pro }: { pro: boolean }) {
       <div hidden={level !== "circuit"}><CircuitLevel lesson={null} pro={pro} /></div>
       <div hidden={level !== "logic"}><LogicLevel lesson={null} pro={pro} /></div>
       <div hidden={level !== "synth"}><RtlLevel pro={pro} /></div>
+      <div hidden={level !== "accel"}><AcceleratorLevel /></div>
       <div hidden={level !== "imprint"}><ImprintLevel /></div>
       <div hidden={level !== "layout"}><LayoutLevel /></div>
       <div hidden={level !== "chip"}><div className="cs-chip"><HardwareLab embedded /></div></div>

@@ -9,6 +9,9 @@ export type ProjectSaver = (level: string, label: string, config: Record<string,
 
 export const ProjectSave = createContext<ProjectSaver | null>(null);
 
+/** Adds a chip description (the architecture level's format) to the project's designs. */
+export const ProjectDesign = createContext<((name: string, design: unknown) => Promise<void>) | null>(null);
+
 export function SaveToProject({ level, label, config, results }: { level: string; label: string; config: Record<string, unknown>; results: Record<string, unknown> }) {
   const save = useContext(ProjectSave);
   const [state, setState] = useState<"idle" | "busy" | "done">("idle");

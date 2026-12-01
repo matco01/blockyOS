@@ -152,6 +152,10 @@ def test_hardware_project(api):
     h = next(r for r in api.get(f"/api/hwprojects/{pid}").json()["runs"] if r["level"] == "layout")["results"]
     assert h["die_um2"] == 5000 and h["power_w"] == 0.008 and h["fmax_hz"] == 3e8 and h["drc_violations"] == 0
     assert api.post(f"/api/hwprojects/{pid}/runs", json={"level": "nope", "results": {}}).status_code == 400
+    run = {"total": {"cycles_per_inference": 31.7, "utilization": 0.58}, "accuracy": 0.98, "energy": {"per_inference_j": {"mean": 2e-10}}}
+    api.post(f"/api/hwprojects/{pid}/runs", json={"level": "accelerator", "label": "8x8 ws", "results": run})
+    h = next(r for r in api.get(f"/api/hwprojects/{pid}").json()["runs"] if r["level"] == "accelerator")["results"]
+    assert h == {"cycles_per_input": 31.7, "busy": 0.58, "accuracy": 0.98, "energy_j": 2e-10}
 
     # Deleting a design keeps its runs; a model project isn't a hardware project.
     assert api.delete(f"/api/hwprojects/{pid}/designs/{child}").status_code == 200

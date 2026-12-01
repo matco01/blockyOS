@@ -40,7 +40,7 @@ CREATE TABLE IF NOT EXISTS hw_papers (
     notes       TEXT NOT NULL DEFAULT ''
 );
 """
-LEVELS = ("architecture", "circuit", "logic", "chip", "transistor", "synthesis", "imprint", "layout")
+LEVELS = ("architecture", "circuit", "logic", "chip", "transistor", "synthesis", "imprint", "layout", "accelerator")
 
 # The papers a new hardware project starts with (docs/HARDWARE_PROJECTS.md); each can be edited or removed.
 SEED_PAPERS = [
@@ -128,6 +128,17 @@ def _headline(level: str, res: dict) -> dict:
         return {"design": res.get("design"), "die_um2": (die[2] - die[0]) * (die[3] - die[1]), "fmax_hz": res.get("fmax_hz"),
                 "power_w": (res.get("power_w") or {}).get("total"), "period_ns": res.get("period_ns"),
                 "drc_violations": res.get("drc_violations"), "detail_routed": res.get("detail_routed")}
+    if level == "accelerator":
+        if "designs" in res:  # a comparison: energy per inference of each design
+            return {d["design"]: (d.get("energy_per_inference_j") or {}).get("mean") for d in res["designs"]}
+        if "tokens_per_s" in res:  # a full chip
+            return {"tokens_per_s": res.get("tokens_per_s"), "energy_per_token_j": res.get("energy_per_token_j"),
+                    "utilization": res.get("utilization"), "area_mm2": (res.get("area_mm2") or {}).get("total")}
+        if "total" in res:  # a model run
+            return {"cycles_per_input": res["total"].get("cycles_per_inference"), "busy": res["total"].get("utilization"),
+                    "accuracy": res.get("accuracy"), "energy_j": ((res.get("energy") or {}).get("per_inference_j") or {}).get("mean")}
+        return {"fmax_hz": res.get("fmax_hz"), "area_per_unit_um2": res.get("area_per_pe_um2"),
+                "pj_per_mac": (res.get("pj_per_mac") or {}).get("mean")}
     if level == "imprint":
         syn = res.get("imprinted") or {}
         return {"chip_accuracy": res.get("chip_accuracy"), "chip_matches_integer_model": res.get("chip_matches_integer_model"),

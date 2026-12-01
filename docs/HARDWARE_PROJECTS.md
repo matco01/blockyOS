@@ -411,10 +411,14 @@ slack, and the fastest clock it implies), area, power, then optional detailed ro
 DEF comes back as placed cells (with LEF sizes) and routed segments per layer, drawn in the browser (pan, zoom,
 layers on and off).
 
-Power for imprinted networks uses **measured activity**: the chip's own gate-level simulation on its test inputs,
-one inference per clock period, writes a VCD; each input bit's toggle rate is read from it and given to OpenSTA,
-which propagates activity through the logic (this OpenROAD build has no VCD reader, so only the inputs are measured;
-internal nets are propagated, not measured). Generated blocks use an assumed 20 % input activity, and say so.
+Power for imprinted networks and accelerator tiles uses **measured activity on every net**: the chip's own
+gate-level simulation on real inputs (zero delay, so functional toggles without glitches) writes a VCD. This OpenROAD
+build can't read a VCD and ignores activity set on single pins, and letting OpenSTA propagate the inputs' activity
+through the logic overestimates deep logic badly (it compounded to an impossible 12 W for the imprinted digit
+reader). Power is linear in a uniform activity, though, so OpenROAD reports every cell's power at activity 0 (clock
+and leakage) and at 1, with the routed wire loads, and Blocky weights each cell by how often its own output toggled
+in the simulation (`layout.measured_power`). Cells the simulation doesn't see (clock tree, taps) keep their
+activity-0 power. Generated blocks without a simulation use an assumed 20 % input activity, and say so.
 
 First result: the 8-bit MAC unit in a 137 × 137 µm die (43 % utilization), 303 MHz with wires and a clock tree
 (synthesis alone said 415 MHz), 8.2 mW at 200 MHz with assumed activity, 0 design-rule violations after detailed
@@ -498,6 +502,77 @@ character model's gates predict every test context and write 12 characters exact
 
 Next: power from switching activity (needs a placed design); longer memory (more context characters, or a recurrent
 state the chip keeps between characters).
+
+## Stage 7: an AI accelerator ASIC (built)
+
+How AI chips are actually designed and tested, end to end (`backend/app/accel.py`, `frontend/src/AcceleratorLevel.tsx`,
+API `/api/accel`; Chip Studio → *Accelerator*, a project's *Chip levels*, and a Compute block on the canvas → *Design it
+as an accelerator*).
+
+1. **Design.** A systolic array of R × C multiply-add units, **weight-stationary** (weights stay in the units, double
+   buffered: the next tile's weights shift in while the current tile streams; activations flow right, partial sums
+   down, as in a TPU) or **output-stationary** (sums stay, activations and weights flow through, results shift out);
+   int4 or int8 (signed weights, unsigned activations after a ReLU); weight, activation and partial-sum buffers; DRAM
+   bandwidth in bytes per cycle.
+2. **Generated Verilog** (`verilog_array`): one module per unit, wired as the array; widths from the format and the
+   longest sum.
+3. **A real model through it, cycle by cycle.** The network is trained at the accelerator's format (the digit reader,
+   or the tiny language model). A schedule splits each layer into tiles (rows of inputs limited by the partial-sum
+   buffer; weights and activations reused when their buffer holds them) and charges each tile its DRAM traffic with
+   double buffering: a tile's data loads while the previous one computes, its results leave while the next one does;
+   whatever doesn't fit in that time is a stall. The schedule is played into the RTL array in Icarus Verilog, one input
+   word per cycle, stall cycles included, and **every partial sum leaving the array is checked** against the integer
+   arithmetic. Modelled, not built: the controller and memory system (the schedule), the accumulation across K tiles
+   in the output buffer, and bias, ReLU and requantization between layers.
+4. **A tile built for real** (`build_tile`, 2×2 to 8×8): synthesis onto sky130_fd_sc_hd; the synthesized gates run on
+   five batches of 24 real test inputs (results checked); OpenROAD placement, clock tree and routing; then power on
+   the same placed tile once per batch (every net's measured switching, as above) and once idle (inputs still, clock
+   running). If synthesis guessed a clock the routed tile misses, the tile is laid out again at the clock it reaches.
+   Energy per unit and cycle (streaming and idle) and per useful multiply-add, each with a 95 % interval over the
+   batches. Tiles are cached per kind, dataflow and format in `<data>/accel/`.
+5. **Full chip** (`scale`): the measured tile repeated into an N × N array with on-chip SRAM and DRAM, running a model
+   from the architecture level token by token (matrices in closed form, checked against the exact schedule in tests;
+   attention and recurrent state as DRAM traffic). Tokens per second, energy per token, power, area, utilization and
+   where the time goes; the result is a design the architecture level can use (*Add as a project design*, or *Use as
+   this block's compute* on the canvas).
+6. **Compare** (`compare`): the digit reader on the systolic array, on a **GPU-like vector core** (`verilog_vcore`:
+   lanes, 8 vector registers, 8 accumulators, one 16-bit instruction per cycle from outside the core; a compiler that
+   holds weights in registers across rows) and **imprinted into logic**; same network, inputs and cells; energy per
+   digit with 95 % intervals over input batches, Welch tests between each pair.
+
+Assumed, not measured: buffer and DRAM energy (12.5 and 160 pJ/byte, Horowitz 45 nm, as the architecture level) and
+SRAM area (12 µm²/bit, illustrative). Everything is sky130 (130 nm).
+
+First results (int4 unless noted):
+- Digit reader, 64 inputs, 8 × 8 weight-stationary array, 16 KB buffers, 8 bytes/cycle: 30.1 cycles per digit, 61.5 %
+  of the units busy, 18 % of the time waiting for memory; **all 9,472 partial sums from the RTL exact**, predictions
+  identical to the integer model. At 1 byte/cycle: 77 % stalled. Output-stationary (int8): 55 % busy, 8 % stalled.
+- Tiles (4 × 4 weight-stationary; power from measured switching on every cell): **int4: 1,441 µm² per unit, 329 MHz
+  routed, 1.95 ± 0.02 pJ per useful multiply-add**; int8: 4,245 µm² per unit, 217 MHz, 5.30 ± 0.12 pJ. Idle (clock
+  running, inputs still) costs 81 % of streaming power: without clock gating, a waiting array burns almost as much as
+  a working one. The vector core (8 lanes, int4): 10,386 µm² per lane, 58 MHz, 18.1 pJ per multiply-add, nine times
+  the array's: instructions, register reads and writes on every operation. Every result from the gates checked
+  (6,720 per systolic tile, 640 for the core).
+- Energy per digit on the 8 × 8 array (120 digits): 32.1 nJ, of which the array 2.6 nJ and buffers plus DRAM 29 nJ
+  (assumed energies): moving data costs ten times the arithmetic.
+- Full chip, 128 × 128 of the int4 tile, 8 MB SRAM, 100 GB/s DRAM, the 1.3B-class transformer preset: batch 1, 18
+  tokens/s at 0.57 J per token, the array busy 0.4 % (each weight tile serves one token, so the array mostly fills and
+  drains); batch 64, 484 tokens/s at 34 mJ per token, busy 10 %, and now half the time goes to reading the KV cache.
+- **The three designs on the same digit reader** (int4, 120 test digits, same accuracy 95.8 %; energy with 95 %
+  intervals over 5 input batches, all pairwise differences clear by Welch):
+
+  | Design | Energy per digit | Digits per second | Logic area |
+  |---|---|---|---|
+  | Systolic array 8 × 8 | 32.1 nJ (array 2.6, memories 29.4) | 11.8 million | 0.092 mm² (+ 1.18 mm² buffers, assumed) |
+  | GPU-like vector core, 64 lanes | 105 nJ (core 94, memories 10.9) | 0.62 million | 0.665 mm² (+ memories) |
+  | Imprinted into logic | **0.157 ± 0.003 nJ** | 48.7 million | 0.128 mm² |
+
+  The imprinted chip uses about 17 times less energy than even the array's own logic, and 200 times less than the
+  array with its memories, and it is the fastest. It can never be changed. The vector core's 64 lanes are a poor
+  match for a 16-wide layer: three quarters of them have no work but are still clocked. Caveat: zero-delay simulation
+  counts no glitches, which deep combinational logic like the imprinted chip has more of than the pipelined array.
+  An earlier version of this comparison let OpenSTA propagate input activity through the logic instead of measuring
+  it, and got an impossible 240 nJ (about 12 W) for the imprinted chip: why power now comes from measured switching.
 
 ## Papers that seed the Papers tab
 

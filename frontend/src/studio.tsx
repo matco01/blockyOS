@@ -6,7 +6,7 @@ import remarkMath from "remark-math";
 import "katex/dist/katex.min.css";
 import type { CircuitSpec, CStat } from "./api";
 
-export type Level = "silicon" | "circuit" | "logic" | "synth" | "arch" | "chip";
+export type Level = "silicon" | "circuit" | "logic" | "synth" | "accel" | "arch" | "chip";
 
 export type Lesson = {
   id: string; level: Level; title: string; sub: string;

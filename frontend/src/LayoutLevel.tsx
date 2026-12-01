@@ -9,7 +9,7 @@ import { api } from "./api";
 import { si } from "./ArchLevel";
 import { SaveToProject } from "./projectsave";
 
-type Layout = { die_um: number[]; cells: [number, number, number, number, string][]; cells_total: number; segments: [string, number, number, number, number][];
+export type Layout = { die_um: number[]; cells: [number, number, number, number, string][]; cells_total: number; segments: [string, number, number, number, number][];
   segments_total: number; layers: string[]; cell_kinds: Record<string, number> };
 type Result = { design: string; activity: string; period_ns: number; cell_area_um2?: number; utilization_pct?: number; worst_slack_ns?: number; fmax_hz?: number;
   power_w?: { internal: number; switching: number; leakage: number; total: number }; drc_violations?: number; detail_routed?: boolean; note?: string; layout: Layout;
@@ -110,7 +110,7 @@ export default function LayoutLevel() {
   );
 }
 
-function LayoutCanvas({ layout }: { layout: Layout }) {
+export function LayoutCanvas({ layout }: { layout: Layout }) {
   const ref = useRef<HTMLCanvasElement>(null);
   const [on, setOn] = useState<Record<string, boolean>>(() => Object.fromEntries([["cells", true], ...layout.layers.map((l) => [l, true])]));
   const [view, setView] = useState<{ x: number; y: number; k: number } | null>(null);

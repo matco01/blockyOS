@@ -7,6 +7,12 @@ with each release. Results are only comparable within one protocol version.
 ## [Unreleased]
 
 ### Added
+- **Design and test an AI accelerator ASIC.** A systolic array (weight- or output-stationary, int4 or int8, buffers,
+  DRAM bandwidth) generated as Verilog; a real trained model run through it cycle by cycle with stalls from a buffer and
+  DRAM schedule, every result checked; one tile built for real (gate-level runs on real data, OpenROAD, power per input
+  batch with 95 % intervals); the tile scaled to a full chip running a large model; and a comparison with a GPU-like
+  vector core (also generated and run) and the network imprinted into logic. Also in studies, projects and the canvas.
+  Layout: several power reports from one placement (`more_vcds`, `idle`), power with 6 digits. API `/api/accel`.
 - **Every Chip Studio level inside hardware projects.** A *Chip levels* tab holds transistors, circuit, logic, synthesis,
   imprint, layout and chip; layout and imprint results are saved into the project as runs, listed with their own numbers.
 - **Real layouts with OpenROAD.** Synthesized designs placed, given a power grid and a clock tree, and routed with

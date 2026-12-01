@@ -103,7 +103,9 @@ def input_activity(vcd: str, period_ns: float, ports: set[str] | None = None) ->
 
 
 def _script(top: str, clocked: bool, period_ns: float, util: float, detailed: bool, activity: dict | None = None,
-            threads: int = 0) -> str:
+            threads: int = 0, more: list[dict] | None = None, per_cell: bool = False) -> str:
+    """The OpenROAD flow. Power: from input activity propagated through the logic (`activity`, `more`), or, with
+    `per_cell`, every cell's power at activity 0 and at 1 (for `measured_power`)."""
     r = _ref()
     tlef, lef, lib = r / "techlef" / "sky130_fd_sc_hd__nom.tlef", r / "lef" / "sky130_fd_sc_hd.lef", r / "lib" / rtl.CORNER_LIB
     clock = ([f"create_clock -name clk -period {period_ns} [get_ports clk]"] if clocked else
@@ -140,9 +142,13 @@ def _script(top: str, clocked: bool, period_ns: float, util: float, detailed: bo
         "report_design_area",
         "report_tns",
         "report_wns",
-        *([f"set_power_activity -input_ports [get_ports {{{p}}}] -activity {a:.6g}" for p, a in activity.items()] if activity
-          else ["set_power_activity -input -activity 0.2"]),
-        "report_power",
+        *(_PER_CELL if per_cell else [
+            *([f"set_power_activity -input_ports [get_ports {{{p}}}] -activity {a:.6g}" for p, a in activity.items()] if activity
+              else ["set_power_activity -input -activity 0.2"]),
+            "report_power -digits 6",
+            # More switching patterns (other input batches, or none at all) on the same placed chip: one report each.
+            *[ln for act in (more or []) for ln in (*[f"set_power_activity -input_ports [get_ports {{{p}}}] -activity {a:.6g}" for p, a in act.items()],
+                                                    "report_power -digits 6")]]),
         # The placed, globally routed chip first: if detailed routing (the slow step on a big design) runs out of time,
         # this layout and the reports above are still shown, marked as not detail-routed.
         "write_def placed.def",
@@ -150,6 +156,67 @@ def _script(top: str, clocked: bool, period_ns: float, util: float, detailed: bo
         "write_def layout.def",
         "exit",
     ]) + "\n"
+
+
+# Power from the measured switching of every net. This OpenROAD can't read a VCD, and it ignores activity set on
+# single pins; letting OpenSTA propagate the inputs' activity through the logic instead compounds through deep logic
+# (XOR trees in multipliers) far beyond what the gates do. But its power is linear in a uniform activity: so each
+# cell's power at activity 0 (clock and leakage) and at 1 (one toggle per cycle on every pin), with the routed wire
+# loads, then weighted per cell by how often its own output toggled in the gate-level simulation.
+_PER_CELL = ["set_power_activity -global -activity 0", "set_power_activity -input -activity 0", 'puts "BLOCKY_P0"',
+             "report_power -digits 8 -instances [get_cells *]",
+             "set_power_activity -global -activity 1", "set_power_activity -input -activity 1", 'puts "BLOCKY_P1"',
+             "report_power -digits 8 -instances [get_cells *]", 'puts "BLOCKY_PEND"']
+OUTPUT_PINS = {"X", "Y", "Q", "Q_N", "COUT", "SUM", "HI", "LO", "GCLK", "Z"}
+
+
+def _name(n: str) -> str:
+    """One spelling for a net or cell in a netlist, a VCD and OpenSTA: no escaping backslash, no space before a bit."""
+    return n.strip().lstrip("\\").replace(" [", "[")
+
+
+def _cell_outputs(netlist: str) -> dict[str, list[str]]:
+    """Each cell instance of a gate netlist (Yosys output) and the nets its outputs drive."""
+    out = {}
+    for m in re.finditer(r"^\s*(sky130_fd_sc_hd__\w+)\s+(\\?\S+(?: \[\d+\])?)\s*\((.*?)\);", netlist, re.M | re.S):
+        pins = re.findall(r"\.(\w+)\(([^()]*)\)", m.group(3))
+        out[_name(m.group(2))] = [_name(n) for pin, n in pins if pin in OUTPUT_PINS and n.strip()]
+    return out
+
+
+def _cell_power(log: str) -> tuple[dict, dict]:
+    def rows(text):
+        r = {}
+        num = r"([-+]?\d[\d.]*(?:[eE][-+]?\d+)?)"
+        for m in re.finditer(rf"^\s*{num}\s+{num}\s+{num}\s+{num}\s+(\S.*?)\s*$", text, re.M):
+            r[_name(m.group(5))] = tuple(float(m.group(k)) for k in range(1, 4))
+        return r
+    i0, i1, i2 = log.find("BLOCKY_P0"), log.find("BLOCKY_P1"), log.find("BLOCKY_PEND")
+    if min(i0, i1, i2) < 0:
+        raise RuntimeError("OpenROAD didn't report power per cell")
+    return rows(log[i0:i1]), rows(log[i1:i2])
+
+
+def measured_power(log: str, netlist: str, activities: list[dict[str, float]]) -> dict:
+    """Power for each set of measured net activities (toggles per clock cycle): per cell P0 + a × (P1 − P0), split into
+    internal, switching and leakage. Cells the simulation doesn't know (the clock tree, taps) keep their activity-0
+    power: the clock toggles regardless."""
+    p0, p1 = _cell_power(log)
+    outs = _cell_outputs(netlist)
+    sets, covered = [], 0
+    for k, act in enumerate(activities):
+        a = {_name(n): v for n, v in act.items()}
+        tot = [0.0, 0.0, 0.0]
+        for cell, base in p0.items():
+            nets = [a[n] for n in outs.get(cell, []) if n in a]
+            x = sum(nets) / len(nets) if nets else 0.0
+            if k == 0 and nets:
+                covered += 1
+            hi = p1.get(cell, base)
+            for i in range(3):
+                tot[i] += base[i] + x * (hi[i] - base[i])
+        sets.append({"internal": tot[0], "switching": tot[1], "leakage": tot[2], "total": sum(tot)})
+    return {"sets": sets, "cells": len(p0), "cells_measured": covered}
 
 
 def _parse_reports(log: str) -> dict:
@@ -160,9 +227,11 @@ def _parse_reports(log: str) -> dict:
     m = re.search(r"BLOCKY_WNS\s+([-\d.eE+]+)", log)
     if m:
         out["worst_slack_ns"] = float(m.group(1))
-    m = re.search(r"^Total\s+([\d.eE+-]+)\s+([\d.eE+-]+)\s+([\d.eE+-]+)\s+([\d.eE+-]+)\s+", log, re.M)
-    if m:
+    totals = list(re.finditer(r"^Total\s+([\d.eE+-]+)\s+([\d.eE+-]+)\s+([\d.eE+-]+)\s+([\d.eE+-]+)\s+", log, re.M))
+    if totals:
+        m = totals[0]
         out["power_w"] = {"internal": float(m.group(1)), "switching": float(m.group(2)), "leakage": float(m.group(3)), "total": float(m.group(4))}
+        out["power_sets_w"] = [float(t.group(4)) for t in totals[1:]]
     m = re.search(r"BLOCKY_DRC\s+(\d+)", log)
     if m:
         out["drc_violations"] = int(m.group(1))
@@ -210,15 +279,27 @@ def _lef_sizes() -> dict:
 
 
 def place_and_route(netlist: str, top: str, clocked: bool = False, period_ns: float = 20.0, util: float = 40.0,
-                    detailed: bool = True, vcd: str | None = None, timeout: int = 7200, ports: set[str] | None = None) -> dict:
-    """Runs the OpenROAD flow on a gate netlist (sky130_fd_sc_hd cells) and returns its reports and the layout."""
+                    detailed: bool = True, vcd: str | None = None, timeout: int = 7200, ports: set[str] | None = None,
+                    more_vcds: list[str] | None = None, idle: bool = False, vcd_period_ns: float | None = None,
+                    all_nets: bool = False) -> dict:
+    """Runs the OpenROAD flow on a gate netlist (sky130_fd_sc_hd cells) and returns its reports and the layout.
+    `more_vcds` (other input batches) and `idle` (inputs held still, only the clock running) add one power figure each,
+    in that order, to `power_sets_w`: the same placed chip, so their differences are only the switching.
+    `vcd_period_ns`: the clock period the VCDs were simulated at, if not `period_ns` (activity is per clock cycle).
+    `all_nets`: power from every net's measured activity in the VCDs, not from the inputs' propagated through the logic."""
     o = openroad()
     if not o:
         raise RuntimeError("OpenROAD isn't installed: " + status()["install"])
     with tempfile.TemporaryDirectory(prefix="blocky-pnr-") as d:
         Path(d, "netlist.v").write_text(netlist)
-        act = input_activity(vcd, period_ns, ports) if vcd else None
-        Path(d, "flow.tcl").write_text(_script(top, clocked, period_ns, util, detailed, act))
+        sim = vcd_period_ns or period_ns
+        keep = None if all_nets else ports
+        act = input_activity(vcd, sim, keep) if vcd else None
+        more = [input_activity(v, sim, keep) for v in (more_vcds or [])]
+        if idle and act:
+            more.append({p: 0.0 for p in act})
+        per_cell = bool(all_nets and act)
+        Path(d, "flow.tcl").write_text(_script(top, clocked, period_ns, util, detailed, act, more=more, per_cell=per_cell))
         timed_out = False
         try:
             p = subprocess.run([o, "-exit", "-no_init", "flow.tcl"], capture_output=True, text=True, timeout=timeout, cwd=d,
@@ -236,6 +317,12 @@ def place_and_route(netlist: str, top: str, clocked: bool = False, period_ns: fl
                 errs = [ln for ln in log.splitlines() if "[ERROR" in ln or "Error" in ln]
                 raise RuntimeError("OpenROAD failed: " + ("\n".join(errs[-5:]) or log[-800:]))
         res = _parse_reports(log)
+        if per_cell:
+            mp = measured_power(log, netlist, [act, *more])
+            res["power_w"], res["power_sets_w"] = mp["sets"][0], [x["total"] for x in mp["sets"][1:]]
+            res["power_method"] = (f"measured: every cell weighted by its own output's toggles in the gate-level simulation "
+                                   f"({mp['cells_measured']} of {mp['cells']} cells; the rest are the clock tree and taps)")
+            res["cells_measured"], res["cells"] = mp["cells_measured"], mp["cells"]
         res["detail_routed"] = detailed and final.name == "layout.def"
         if final.name == "placed.def":
             res["note"] = (f"Detailed routing didn't finish within {timeout} s: this is the placed chip with global routing; "
@@ -265,8 +352,7 @@ def _netlist_for(body: dict) -> tuple[str, str, bool, str | None, dict]:
             period = period or round(max(2.0, (res0["critical_path_s"] or 2e-8) * 1e9 * 1.5), 1)
             vcd = imprint.activity_vcd(net, netlist, period)
             what = {"design": "imprinted " + ("language model" if lm else "digit reader"),
-                    "activity": "measured: each input bit's switching on real test inputs (from the gate-level simulation), "
-                                "propagated through the logic by OpenSTA",
+                    "activity": "measured: every net's switching on real test inputs (gate-level simulation, zero delay)",
                     "synthesis": res0}
             ports = {f"c{p}" for p in range(net["ctx"])} if lm else {f"x{i}" for i in range(len(net["w1"]))}
             return netlist, "imprint", False, vcd, {**what, "period_ns": period, "_ports": ports}
@@ -290,7 +376,7 @@ def start(body: dict) -> int:
             _jobs[jid]["step"] = "placing and routing (OpenROAD)"
             ports = info.pop("_ports", None)
             res = place_and_route(netlist, top, clocked=clocked, period_ns=info["period_ns"], util=float(body.get("util", 40)),
-                                  detailed=bool(body.get("detailed", True)), vcd=vcd, ports=ports)
+                                  detailed=bool(body.get("detailed", True)), vcd=vcd, ports=ports, all_nets=bool(vcd))
             _jobs[jid].update(result={**res, **info}, status="done")
         except Exception as e:  # noqa: BLE001 (shown on the page)
             _jobs[jid].update(status="error", error=str(e)[:600])

@@ -33,7 +33,7 @@ CREATE TABLE IF NOT EXISTS hw_studies (
     finished_at   REAL
 );
 """
-KINDS = ("schematic", "sram", "1t1r", "sar", "architecture", "synthesis", "model")
+KINDS = ("schematic", "sram", "1t1r", "sar", "architecture", "synthesis", "model", "accelerator", "accelerator_chip")
 MAX_POINTS = 200
 _cancel: set[int] = set()
 _loop = None  # the server's event loop: hardware lab runs are started on it from the study thread
@@ -179,6 +179,11 @@ METRICS = {
     "architecture": [("tokens_per_s", "Tokens per second", "tok/s"), ("per_token.energy_j", "Energy per token", "J"),
                      ("live_share", "Traffic left if weights stay", ""), ("per_token.bytes_total", "Bytes per token", "B")],
     "synthesis": [("area_um2", "Cell area", "µm²"), ("cells", "Cells", ""), ("critical_path_s", "Critical path", "s")],
+    "accelerator": [("total.cycles_per_inference", "Cycles per inference", ""), ("total.utilization", "Array busy", ""),
+                    ("total.stall_share", "Time waiting for memory", ""), ("energy.per_inference_j", "Energy per inference", "J"),
+                    ("total.dram_bytes", "DRAM traffic", "B"), ("accuracy", "Accuracy", "")],
+    "accelerator_chip": [("tokens_per_s", "Tokens per second", "tok/s"), ("energy_per_token_j", "Energy per token", "J"),
+                         ("utilization", "Array busy", ""), ("power_w", "Power", "W"), ("area_mm2.total", "Area", "mm²")],
     "model": [("summary.kld", "KL divergence from the exact model", ""), ("summary.same_top", "Same top token", "%"),
               ("summary.ppl", "Perplexity on the chip", ""), ("output_error", "Matrix output error", "")],
 }
@@ -219,6 +224,11 @@ def _simulate(kind: str, body: dict) -> dict:
         return rtl.synthesize(body)
     if kind == "model":
         return _model_run(body)
+    if kind in ("accelerator", "accelerator_chip"):
+        from . import accel  # accel uses this module's statistics
+        # Sweeps use the cycle schedule (exact for the array, checked against the RTL in single runs); the RTL itself
+        # runs when the study asks for it.
+        return accel.run({**body, "rtl": bool(body.get("rtl", False))}) if kind == "accelerator" else accel.scale(body)
     raise ValueError(f"kind must be one of {', '.join(KINDS)}")
 
 

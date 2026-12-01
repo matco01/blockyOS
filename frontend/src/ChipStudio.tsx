@@ -4,7 +4,8 @@
  * lab: a real model on a simulated chip). Guided mode adds lessons; Researcher mode adds every setting, data and exports.
  */
 import { useEffect, useMemo, useState } from "react";
-import { Atom, Binary, CircuitBoard, Cpu, Network, Waves, Zap } from "lucide-react";
+import { Atom, Binary, CircuitBoard, Cpu, Grid3x3, Network, Waves, Zap } from "lucide-react";
+import AcceleratorLevel from "./AcceleratorLevel";
 import RtlLevel from "./RtlLevel";
 import SchematicEditor from "./SchematicEditor";
 import HwValidationPanel from "./HwValidationPanel";
@@ -24,6 +25,7 @@ const LEVELS: { id: Level; name: string; sub: string; icon: typeof Zap }[] = [
   { id: "circuit", name: "Circuit", sub: "physics: volts, currents", icon: Waves },
   { id: "logic", name: "Logic", sub: "gates: ones and zeros", icon: Binary },
   { id: "synth", name: "Synthesis", sub: "logic on real cells", icon: CircuitBoard },
+  { id: "accel", name: "Accelerator", sub: "design an AI chip", icon: Grid3x3 },
   { id: "arch", name: "Architecture", sub: "memory, energy, speed", icon: Network },
   { id: "chip", name: "Chip", sub: "run a real AI model", icon: Cpu },
 ];
@@ -175,6 +177,7 @@ export default function ChipStudio() {
             <div hidden={level !== "circuit"}><CircuitLevel lesson={forLevel("circuit")} pro={pro} /></div>
             <div hidden={level !== "logic"}><LogicLevel lesson={forLevel("logic")} pro={pro} /></div>
             <div hidden={level !== "synth"}><RtlLevel pro={pro} /></div>
+            <div hidden={level !== "accel"}><AcceleratorLevel /></div>
             <div hidden={level !== "arch"}>
               {!pro && lesson.level === "arch" && <div className="cs-chip" style={{ marginBottom: 14 }}><LessonCard lesson={lesson} /></div>}
               <ArchLevel pro={pro} />
