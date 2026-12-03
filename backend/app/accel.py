@@ -53,11 +53,11 @@ WORKLOADS = {"digits": "digit reader (64 → 16 → 10, scikit-learn digits)",
 MAX_K_OS = 1024     # output-stationary accumulators are sized for up to this many products
 PSUM_BYTES = 4      # partial sums in the output buffer
 # Assumed (not measured here): Horowitz, ISSCC 2014, 45 nm; the same values the architecture level uses.
-DRAM_PJ_PER_BYTE = memlib.DRAM_PJ_PER_BYTE
 
 
-def assumed(src: str) -> str:
-    return f"SRAM: {memlib.SOURCES[src]}. DRAM: {DRAM_PJ_PER_BYTE} pJ/byte ({archlab.SOURCES['horowitz']})."
+def assumed(src: str, dram: str | None = None) -> str:
+    d = memlib.DRAM_TYPES[dram or "textbook"]
+    return f"SRAM: {memlib.SOURCES[src]}. DRAM: {d['label']}, {d['pj_per_bit']} pJ/bit ({d['kind']}: {d['source']})."
 
 
 def df_key(c: dict) -> str:
@@ -70,9 +70,10 @@ def df_key(c: dict) -> str:
 def memories_of(c: dict) -> dict:
     """The systolic array's buffers, built from the chosen memory source; each as wide as one array edge per cycle."""
     src = c["mem_source"]
-    return {"weights": memlib.memory(c["weight_kb"] * 1024, c["cols"] * c["wbits"], src),
-            "activations": memlib.memory(c["act_kb"] * 1024, c["rows"] * c["abits"], src),
-            "partial sums": memlib.memory(c["out_kb"] * 1024, c["cols"] * PSUM_BYTES * 8, src)}
+    p = c.get("process", "sky130")
+    return {"weights": memlib.memory(c["weight_kb"] * 1024, c["cols"] * c["wbits"], src, process=p),
+            "activations": memlib.memory(c["act_kb"] * 1024, c["rows"] * c["abits"], src, process=p),
+            "partial sums": memlib.memory(c["out_kb"] * 1024, c["cols"] * PSUM_BYTES * 8, src, process=p)}
 
 
 def _mem_summary(mems: dict) -> dict:
@@ -108,14 +109,13 @@ def config_of(body: dict, max_side: int = 32) -> dict:
         raise ValueError(f"workload must be one of {', '.join(WORKLOADS)}")
     proc = body.get("process", "sky130")
     processes.get(proc)  # checks the name
-    arch, src = body.get("arch", "systolic"), body.get("mem_source") or ("openram" if proc == "sky130" else "textbook")
+    arch, src = body.get("arch", "systolic"), body.get("mem_source") or memlib.sources_for(proc)[0]
     if arch not in ARCHS:
         raise ValueError(f"arch must be one of {', '.join(ARCHS)}")
     if src not in memlib.SOURCES:
         raise ValueError(f"mem_source must be one of {', '.join(memlib.SOURCES)}")
-    if proc != "sky130" and src != "textbook":
-        raise ValueError("The SRAM macros and Blocky's transistor-level SRAM are sky130 only: at 7 nm, memories use textbook "
-                         "values for now (mem_source textbook)")
+    if src not in memlib.sources_for(proc):
+        raise ValueError(f"On {proc}, memories come from {', '.join(memlib.sources_for(proc))}")
     pe = body.get("pe_verilog") or None
     if pe is not None:
         if not isinstance(pe, str) or len(pe) > MAX_PE_SOURCE:
@@ -125,7 +125,8 @@ def config_of(body: dict, max_side: int = 32) -> dict:
         if re.search(r"\$(system|fopen|fwrite|fdisplay|readmem|writemem|dumpfile)", pe):
             raise ValueError("pe_verilog can't use file or system tasks")
     wb, ab = FORMATS[fmt]
-    return {"arch": arch, "process": proc, "mem_source": src, "pe_verilog": pe,
+    memlib.dram_pj_per_byte(body.get("dram"))  # checks the name
+    return {"arch": arch, "process": proc, "mem_source": src, "pe_verilog": pe, "dram": body.get("dram") or "textbook",
             "rows": _int(body, "rows", 1, max_side, 8), "cols": _int(body, "cols", 1, max_side, 8), "dataflow": df,
             "format": fmt, "wbits": wb, "abits": ab, "lanes": _int(body, "lanes", 1, 64, 8),
             "banks": _int(body, "banks", 1, 64, 4), "reuse": _int(body, "reuse", 1, 16, 2),
@@ -520,7 +521,7 @@ def run_systolic(body: dict, progress=lambda s: None) -> dict:
     res["area_mm2"] = {"buffers": sum(m["area_um2"] for m in mems.values()) * 1e-6}
     tile = tile_cached("systolic", df_key(c), c["format"], c["process"])
     if tile:
-        res["energy"] = _run_energy(tot, c["rows"] * c["cols"], n, tile, mems, c["mem_source"])
+        res["energy"] = _run_energy(tot, c["rows"] * c["cols"], n, tile, mems, c["mem_source"], c["dram"])
         res["area_mm2"]["array (measured tile)"] = c["rows"] * c["cols"] * tile["area_per_pe_um2"] * 1e-6
         res["seconds_per_inference"] = tot["cycles_per_inference"] / _clock(tile, mems)
     res["area_mm2"]["total"] = sum(res["area_mm2"].values())
@@ -536,21 +537,22 @@ def _clock(tile: dict, mems: dict) -> float:
     return f
 
 
-def _run_energy(tot: dict, pes: int, n: int, tile: dict, mems: dict, src: str) -> dict:
+def _run_energy(tot: dict, pes: int, n: int, tile: dict, mems: dict, src: str, dram: str = "textbook") -> dict:
     """Energy per inference from the measured tile: its energy per unit and cycle while streaming real data (one value
     per input batch measured, hence an interval) and while idle, scaled by the number of units; each buffer charged
     per byte at its memory's energy; DRAM textbook."""
     idle = tile["pj_per_pe_cycle_idle"]
     sram_pj = (tot["sram_w_bytes"] * mems["weights"]["pj_per_byte"] + tot["sram_a_bytes"] * mems["activations"]["pj_per_byte"]
                + tot["sram_o_bytes"] * mems["partial sums"]["pj_per_byte"])
-    mem_pj = sram_pj + tot["dram_bytes"] * DRAM_PJ_PER_BYTE
+    dpb = memlib.dram_pj_per_byte(dram)
+    mem_pj = sram_pj + tot["dram_bytes"] * dpb
     per = [(pes * (tot["compute_cycles"] * e + (tot["stall_cycles"] + tot["fill_cycles"]) * idle) + mem_pj) / n * 1e-12
            for e in tile["pj_per_pe_cycle_active"]["values"]]
     array_pj = pes * (tot["compute_cycles"] * tile["pj_per_pe_cycle_active"]["mean"] + (tot["stall_cycles"] + tot["fill_cycles"]) * idle)
     return {"per_inference_j": studies.summarize(per),
             "breakdown_j": {"array (measured tile)": array_pj / n * 1e-12, f"SRAM buffers ({src})": sram_pj / n * 1e-12,
-                            "DRAM (textbook)": tot["dram_bytes"] * DRAM_PJ_PER_BYTE / n * 1e-12},
-            "per_mac_j": array_pj / tot["macs"] * 1e-12, "tile": tile["key"], "assumed": assumed(src)}
+                            f"DRAM ({memlib.DRAM_TYPES[dram]['label']})": tot["dram_bytes"] * dpb / n * 1e-12},
+            "per_mac_j": array_pj / tot["macs"] * 1e-12, "tile": tile["key"], "assumed": assumed(src, dram)}
 
 
 # ---------- The GPU-like vector core ----------
@@ -671,9 +673,9 @@ def run_vcore(body: dict, progress=lambda s: None) -> dict:
     tot["dram_bytes"] = layers[0]["M"] * layers[0]["K"] * ab / 8 + layers[-1]["M"] * layers[-1]["N"] * PSUM_BYTES
     tot.update(utilization=tot["macs"] / (lanes * tot["cycles"]), cycles_per_inference=tot["cycles"] / n,
                instructions=sum(sum(L["instructions"].values()) for L in layers))
-    mems = {"weights": memlib.memory(c["weight_kb"] * 1024, lanes * wb, c["mem_source"]),
-            "activations": memlib.memory(c["act_kb"] * 1024, max(8, ab), c["mem_source"]),
-            "partial sums": memlib.memory(c["out_kb"] * 1024, lanes * PSUM_BYTES * 8, c["mem_source"])}
+    mems = {"weights": memlib.memory(c["weight_kb"] * 1024, lanes * wb, c["mem_source"], process=c["process"]),
+            "activations": memlib.memory(c["act_kb"] * 1024, max(8, ab), c["mem_source"], process=c["process"]),
+            "partial sums": memlib.memory(c["out_kb"] * 1024, lanes * PSUM_BYTES * 8, c["mem_source"], process=c["process"])}
     res = {"config": c, "workload": wl["name"], "batch": n, "layers": layers, "total": tot,
            "memories": _mem_summary(mems), "area_mm2": {"memories": sum(m["area_um2"] for m in mems.values()) * 1e-6},
            "rtl": {"ran": use_rtl, "results_checked": checked, "mismatches": bad_all,
@@ -685,13 +687,13 @@ def run_vcore(body: dict, progress=lambda s: None) -> dict:
     if tile:
         mem_pj = (tot["sram_w_bytes"] * mems["weights"]["pj_per_byte"] + tot["sram_a_bytes"] * mems["activations"]["pj_per_byte"]
                   + tot["sram_o_bytes"] * mems["partial sums"]["pj_per_byte"])
-        dram_pj = tot["dram_bytes"] * DRAM_PJ_PER_BYTE
+        dram_pj = tot["dram_bytes"] * memlib.dram_pj_per_byte(c["dram"])
         per = [(lanes * tot["cycles"] * e + mem_pj + dram_pj) / n * 1e-12 for e in tile["pj_per_pe_cycle_active"]["values"]]
         core = lanes * tot["cycles"] * tile["pj_per_pe_cycle_active"]["mean"]
         res["energy"] = {"per_inference_j": studies.summarize(per),
                          "breakdown_j": {"core (measured tile)": core / n * 1e-12, f"memories ({c['mem_source']})": mem_pj / n * 1e-12,
-                                         "DRAM (textbook)": dram_pj / n * 1e-12},
-                         "per_mac_j": core / tot["macs"] * 1e-12, "tile": tile["key"], "assumed": assumed(c["mem_source"])}
+                                         f"DRAM ({memlib.DRAM_TYPES[c['dram']]['label']})": dram_pj / n * 1e-12},
+                         "per_mac_j": core / tot["macs"] * 1e-12, "tile": tile["key"], "assumed": assumed(c["mem_source"], c["dram"])}
         res["seconds_per_inference"] = tot["cycles_per_inference"] / _clock(tile, mems)
         res["area_mm2"]["core (measured tile)"] = lanes * tile["area_per_pe_um2"] * 1e-6
     res["area_mm2"]["total"] = sum(res["area_mm2"].values())
@@ -724,8 +726,9 @@ def _nmc_layout(layers: list[dict], c: dict, sh: dict) -> tuple[list[int], int]:
 
 def nmc_memories(c: dict, words: int) -> dict:
     sh = nmc_shape(c)
-    bank = memlib.memory(max(1, words) * sh["word_bits"] / 8, sh["word_bits"], c["mem_source"])
-    act = memlib.memory(c["act_kb"] * 1024, max(8, c["reuse"] * c["abits"]), c["mem_source"])
+    p = c.get("process", "sky130")
+    bank = memlib.memory(max(1, words) * sh["word_bits"] / 8, sh["word_bits"], c["mem_source"], process=p)
+    act = memlib.memory(c["act_kb"] * 1024, max(8, c["reuse"] * c["abits"]), c["mem_source"], process=p)
     return {"bank": bank, "activations": act}
 
 
@@ -942,15 +945,15 @@ def run_nmc(body: dict, progress=lambda s: None) -> dict:
         f = _clock(tile, mems)
         lane_pj = c["banks"] * sh["lanes"] * tot["cycles"]
         mem_pj = (tot["bank_reads"] * mems["bank"]["access_pj"] + (tot["act_bytes"] + tot["out_bytes"]) * mems["activations"]["pj_per_byte"]
-                  + dram * DRAM_PJ_PER_BYTE)
+                  + dram * memlib.dram_pj_per_byte(c["dram"]))
         per = [(lane_pj * e + mem_pj) / n * 1e-12 for e in tile["pj_per_pe_cycle_active"]["values"]]
         core = lane_pj * tile["pj_per_pe_cycle_active"]["mean"]
         res["energy"] = {"per_inference_j": studies.summarize(per),
                          "breakdown_j": {"lanes (measured tile)": core / n * 1e-12,
                                          f"bank SRAM reads ({c['mem_source']})": tot["bank_reads"] * mems["bank"]["access_pj"] / n * 1e-12,
                                          f"activations ({c['mem_source']})": (tot["act_bytes"] + tot["out_bytes"]) * mems["activations"]["pj_per_byte"] / n * 1e-12,
-                                         "DRAM (textbook)": dram * DRAM_PJ_PER_BYTE / n * 1e-12},
-                         "per_mac_j": core / tot["macs"] * 1e-12, "tile": tile["key"], "assumed": assumed(c["mem_source"])}
+                                         f"DRAM ({memlib.DRAM_TYPES[c['dram']]['label']})": dram * memlib.dram_pj_per_byte(c["dram"]) / n * 1e-12},
+                         "per_mac_j": core / tot["macs"] * 1e-12, "tile": tile["key"], "assumed": assumed(c["mem_source"], c["dram"])}
         res["seconds_per_inference"] = tot["cycles_per_inference"] / f
         res["area_mm2"]["lanes (measured tile)"] = c["banks"] * sh["lanes"] * tile["area_per_pe_um2"] * 1e-6
     res["area_mm2"]["total"] = sum(res["area_mm2"].values())
@@ -1006,7 +1009,7 @@ def build_tile(body: dict, progress=lambda s: None) -> dict:
         ports, width = _array_ports(c)
         top, out, units = "systolic", ("p_out", c["cols"] * pw), c["rows"] * c["cols"]
     elif kind == "nmc":
-        c = {**c, "reuse": _int(body, "reuse", 1, 8, 2), "bank_macros": 1, "mem_source": "openram" if proc == "sky130" else "textbook"}
+        c = {**c, "reuse": _int(body, "reuse", 1, 8, 2), "bank_macros": 1, "mem_source": memlib.sources_for(proc)[0]}
         sh = nmc_shape(c)
         v, pw = verilog_nmc_core(c)
         ports = [("w_in", sh["word_bits"]), ("x_in", c["reuse"] * ab), ("ctl", 2)]
@@ -1152,9 +1155,9 @@ def scale(body: dict) -> dict:
     arch, fmt = body.get("arch", "systolic"), body.get("format", "int8")
     proc = body.get("process", "sky130")
     processes.get(proc)
-    src = body.get("mem_source") or ("openram" if proc == "sky130" else "textbook")
-    if proc != "sky130" and src != "textbook":
-        raise ValueError("At 7 nm, memories use textbook values for now (mem_source textbook)")
+    src = body.get("mem_source") or memlib.sources_for(proc)[0]
+    if src not in memlib.sources_for(proc):
+        raise ValueError(f"On {proc}, memories come from {', '.join(memlib.sources_for(proc))}")
     if arch not in ARCHS:
         raise ValueError(f"arch must be one of {', '.join(ARCHS)}")
     if src not in memlib.SOURCES:
@@ -1178,6 +1181,8 @@ def scale(body: dict) -> dict:
     cnt = archlab.count(model, T)
     w_bytes = cnt["weights_on_chip"] * wb / 8
     dram_gbps = _flt(body, "dram_gbps", 1, 100000, 100.0)
+    dram_kind = body.get("dram") or "textbook"
+    memlib.dram_pj_per_byte(dram_kind)
     kv_bytes = B * (cnt["kv_read"] + cnt["kv_write"] + cnt["state_read"] + cnt["state_write"])
     e_act, e_idle = tile["pj_per_pe_cycle_active"]["mean"], tile["pj_per_pe_cycle_idle"]
     macs = sum(B * m["in"] * m["out"] * (m.get("experts_used") or 1) for m in cnt["tiles"])
@@ -1189,7 +1194,7 @@ def scale(body: dict) -> dict:
         sram_mb = _flt(body, "sram_mb", 0.01, 4096, 8.0)
         act_kb = out_kb = _flt(body, "buffer_kb", 1, 1e6, 1024.0)
         weight_kb = max(1.0, sram_mb * 1e6 / 1024 - act_kb - out_kb)
-        sram = memlib.memory(sram_mb * 1e6, cols * wb, src)
+        sram = memlib.memory(sram_mb * 1e6, cols * wb, src, process=proc)
         f = _flt(body, "clock_hz", 1e6, 5e9, min(tile["fmax_hz"], 1 / sram["min_period_s"]) if sram.get("min_period_s") else tile["fmax_hz"])
         resident = w_bytes <= weight_kb * 1024
         c = {"rows": side, "cols": cols, "dataflow": body.get("dataflow", "ws"), "format": fmt, "wbits": wb, "abits": ab,
@@ -1216,8 +1221,8 @@ def scale(body: dict) -> dict:
              "wbits": wb, "abits": ab, "mem_source": src}
         sh = nmc_shape(c)
         units = banks * sh["lanes"]
-        bank = memlib.memory(math.ceil(w_bytes / banks), sh["word_bits"], src)
-        act = memlib.memory(_flt(body, "buffer_kb", 1, 1e6, 1024.0) * 1024, max(8, c["reuse"] * ab), src)
+        bank = memlib.memory(math.ceil(w_bytes / banks), sh["word_bits"], src, process=proc)
+        act = memlib.memory(_flt(body, "buffer_kb", 1, 1e6, 1024.0) * 1024, max(8, c["reuse"] * ab), src, process=proc)
         f = _flt(body, "clock_hz", 1e6, 5e9, min(tile["fmax_hz"], 1 / bank["min_period_s"]) if bank.get("min_period_s") else tile["fmax_hz"])
         busy = reads = act_bytes = 0.0
         for m in cnt["tiles"]:
@@ -1241,7 +1246,7 @@ def scale(body: dict) -> dict:
         lanes = _int(body, "lanes", 1, 64, 16)
         units = cores * lanes
         sram_mb = _flt(body, "sram_mb", 0.01, 4096, 8.0)
-        sram = memlib.memory(sram_mb * 1e6, lanes * wb, src)
+        sram = memlib.memory(sram_mb * 1e6, lanes * wb, src, process=proc)
         f = _flt(body, "clock_hz", 1e6, 5e9, min(tile["fmax_hz"], 1 / sram["min_period_s"]) if sram.get("min_period_s") else tile["fmax_hz"])
         resident = w_bytes <= sram_mb * 1e6
         busy = wbytes = 0.0
@@ -1264,7 +1269,7 @@ def scale(body: dict) -> dict:
 
     cycles = sum(times.values())
     unit_pj = units * (busy * e_act + (cycles - busy) * e_idle)
-    dram_pj = dram_bytes * DRAM_PJ_PER_BYTE
+    dram_pj = dram_bytes * memlib.dram_pj_per_byte(dram_kind)
     per_tok_j = (unit_pj + sram_pj + dram_pj) / B * 1e-12
     tps = B * f / cycles
     logic_mm2 = units * tile["area_per_pe_um2"] * 1e-6
@@ -1275,7 +1280,7 @@ def scale(body: dict) -> dict:
               "memories": [archlab._mem("On-chip SRAM", max(1.0, sum(m.get("capacity_bytes") or 0 for m in mem_desc.values())),
                                         units * f * (wb + ab) / 8, next(iter(mem_desc.values()))["pj_per_byte"] or 1.0,
                                         on_chip=True, source="measured" if src == "openram" else src),
-                           archlab._mem("DRAM", 64e9, dram_gbps * 1e9, DRAM_PJ_PER_BYTE, source="horowitz")],
+                           archlab._mem("DRAM", 64e9, dram_gbps * 1e9, memlib.dram_pj_per_byte(dram_kind), source=dram_kind)],
               "compute": {"macs_per_s": units * f * max(util, 1e-9), "pj_per_mac": per_mac * 1e12,
                           "source": f"measured: sky130 {tile['key']} tile, energy per useful MAC at this utilization"},
               "weights": {"placement": "resident" if resident else "streamed", "memory": "On-chip SRAM" if resident else "DRAM"},
@@ -1287,7 +1292,7 @@ def scale(body: dict) -> dict:
             "tokens_per_s": tps, "energy_per_token_j": per_tok_j, "power_w": per_tok_j * tps,
             "utilization": util, "time_share": {k: v / cycles for k, v in times.items()}, "bottleneck": max(times, key=times.get),
             "energy_j": {"compute units (measured tile, scaled)": unit_pj / B * 1e-12, f"on-chip SRAM ({src})": sram_pj / B * 1e-12,
-                         "DRAM (textbook)": dram_pj / B * 1e-12},
+                         f"DRAM ({memlib.DRAM_TYPES[dram_kind]['label']})": dram_pj / B * 1e-12},
             "area_mm2": {"compute units (measured tile, scaled)": logic_mm2, f"memories ({src})": mems_area * 1e-6,
                          "total": logic_mm2 + mems_area * 1e-6},
             "memories": mem_desc, "peak_macs_per_s": units * f, "pj_per_mac_at_this_utilization": per_mac * 1e12,
@@ -1298,7 +1303,7 @@ def scale(body: dict) -> dict:
             "process": proc,
             "scope": f"{processes.get(proc)['label']}: logic measured on this process. Per-unit energy and area are the "
                      "tile's, assumed the same in a large chip (no wire or clock-tree growth); memories built from the chosen "
-                     "source's blocks. Attention and recurrent state are treated as DRAM traffic at full bandwidth. " + assumed(src)}
+                     "source's blocks. Attention and recurrent state are treated as DRAM traffic at full bandwidth. " + assumed(src, dram_kind)}
 
 
 # ---------- Any designs on the same model ----------
@@ -1349,7 +1354,7 @@ def describe(d: dict) -> str:
     at = "" if proc == "sky130" else f" [{proc}]"
     if a == "imprint":
         return "Imprinted into logic (weights are the wiring)" + at
-    src = d.get("mem_source") or ("openram" if proc == "sky130" else "textbook")
+    src = d.get("mem_source") or memlib.sources_for(proc)[0]
     return _describe(d, a, src) + at
 
 
@@ -1401,11 +1406,11 @@ def compare(body: dict, progress=lambda s: None) -> dict:
         if d.get("arch") == "imprint":
             imp = _imprint_measured(fmt, progress, d["process"])
             # Like the others, its input comes from DRAM (64 pixels); it writes back only the digit (its argmax is built in).
-            dram_j = (64 * FORMATS[fmt][1] / 8 + 1) * DRAM_PJ_PER_BYTE * 1e-12
+            dram_j = (64 * FORMATS[fmt][1] / 8 + 1) * memlib.dram_pj_per_byte(d.get("dram")) * 1e-12
             rows.append({"design": name, "arch": "imprint", "units": None,
                          "energy_per_inference_j": studies.summarize([e + dram_j for e in imp["energy_per_inference_j"]]),
                          "energy_breakdown_j": {"logic (measured)": sum(imp["energy_per_inference_j"]) / len(imp["energy_per_inference_j"]),
-                                                "DRAM (textbook)": dram_j},
+                                                f"DRAM ({memlib.DRAM_TYPES[d.get('dram') or 'textbook']['label']})": dram_j},
                          "inferences_per_s": imp["fmax_hz"], "utilization": None, "accuracy": imp["int_accuracy"], "checked": None,
                          "area_mm2": {"logic": (imp["cell_area_um2"] or 0) * 1e-6, "total": (imp["cell_area_um2"] or 0) * 1e-6}})
             continue
@@ -1426,7 +1431,7 @@ def compare(body: dict, progress=lambda s: None) -> dict:
         for j in range(i + 1, len(rows)):
             w = studies.welch(rows[i]["energy_per_inference_j"], rows[j]["energy_per_inference_j"])
             tests.append({"a": rows[i]["design"], "b": rows[j]["design"], **(w or {})})
-    srcs = sorted({d.get("mem_source") or ("openram" if d["process"] == "sky130" else "textbook") for d in designs if d.get("arch") != "imprint"})
+    srcs = sorted({d.get("mem_source") or memlib.sources_for(d["process"])[0] for d in designs if d.get("arch") != "imprint"})
     return {"format": fmt, "workload": WORKLOADS["digits"], "designs": rows, "welch_energy": tests, "runs": runs,
             "scope": "Same trained network, same sky130 cells, same test inputs, same rule: weights and in-between activations stay "
                      "on chip when they fit, the network's input comes from DRAM and its output goes back (scores; the imprinted chip "

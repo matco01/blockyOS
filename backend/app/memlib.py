@@ -18,7 +18,6 @@ from __future__ import annotations
 import json
 import math
 import re
-from functools import lru_cache
 from pathlib import Path
 
 from . import archlab, config, silicon
@@ -27,6 +26,9 @@ SOURCES = {
     "openram": "sky130 SRAM macros (OpenRAM): area from layout, timing and leakage from liberty; energy per access is "
                "OpenRAM's estimate in the liberty (same for read, write, idle)",
     "transistor": "Blocky's ngspice simulation of a sky130 6T SRAM column (bitline and sense amplifier only: a lower bound)",
+    "asap7_sram": "ASAP7's generated 7 nm SRAM banks (asap7_sram_0p0, ASU): area from their layouts, clock-to-output from their "
+                  "liberty, read energy from their liberty (the same value for every bank size there: treat with care); leakage "
+                  "from Blocky's 7 nm transistor-level column",
     "textbook": archlab.SOURCES["horowitz"],
 }
 TEXTBOOK_SRAM_PJ_PER_BYTE = 12.5
@@ -43,7 +45,6 @@ def _first(pattern: str, text: str, cast=float, default=None):
     return cast(m.group(1)) if m else default
 
 
-@lru_cache(maxsize=1)
 def macros() -> dict[str, dict]:
     """The macros in the process kit with their numbers (typical corner, 1.8 V, 25 °C)."""
     d = _dir()
@@ -72,7 +73,19 @@ def macros() -> dict[str, dict]:
             "access_s": _first(r"cell_rise\(CELL_TABLE\)\s*\{\s*values\(\"([\d.]+)", tl) * 1e-9,
             "access_pj": access_pj, "pj_per_byte": access_pj / (width / 8) if access_pj else None,
             "um2_per_bit": w_um * h_um / (words * width),
-            "verilog": str(d / "verilog" / f"{name}.v"), "lef": str(lef), "lib": str(lib), "source": "openram"}
+            "verilog": str(d / "verilog" / f"{name}.v"), "lef": str(lef), "lib": str(lib), "source": "openram",
+            "energy_from": "OpenRAM's estimate (liberty)"}
+        # Measured by Blocky (sramchar: the macro's own transistor netlist in ngspice), when it has been and read back right.
+        meas = config.DATA_DIR / "accel" / f"measured-{name}.json"
+        if meas.is_file():
+            r = json.loads(meas.read_text())
+            if r.get("read_back_ok"):
+                o = out[name]
+                o["access_pj_openram"] = o["access_pj"]
+                o["access_pj"] = r["energy_j"]["read"] * 1e12
+                o["write_pj"], o["deselected_pj"] = r["energy_j"]["write"] * 1e12, r["energy_j"]["deselected"] * 1e12
+                o["pj_per_byte"] = o["access_pj"] / (width / 8)
+                o["energy_from"] = "measured: the macro's transistor netlist in ngspice (sky130 tt), read back checked"
     return out
 
 
@@ -97,38 +110,71 @@ def transistor_sram() -> dict | None:
     return out
 
 
-def choose_macro(width_bits: int) -> dict | None:
-    """The macro to build a memory of this word width from: the widest that isn't wider than needed, else the narrowest."""
-    ms = sorted(macros().values(), key=lambda m: (m["width_bits"], m["bytes"]))
+def choose_macro(width_bits: int, ms: dict | None = None) -> dict | None:
+    """The macro to build a memory of this word width from: the widest that isn't wider than needed (the largest of
+    those), else the narrowest."""
+    ms = sorted((macros() if ms is None else ms).values(), key=lambda m: (m["width_bits"], m["bytes"]))
     if not ms:
         return None
     fit = [m for m in ms if m["width_bits"] <= max(8, width_bits)]
     return max(fit, key=lambda m: (m["width_bits"], m["bytes"])) if fit else ms[0]
 
 
-def memory(capacity_bytes: float, width_bits: int = 32, source: str = "openram", macro: str | None = None) -> dict:
-    """A memory of at least this capacity that delivers `width_bits` per access, and what it costs."""
+def sources_for(process: str = "sky130") -> list[str]:
+    """The memory sources a process has, the first being its real blocks."""
+    return ["openram", "transistor", "textbook"] if process == "sky130" else ["asap7_sram", "transistor", "textbook"]
+
+
+def _from_macros(m: dict, capacity_bytes: float, width_bits: int, source: str, leak_per_bit: float | None = None) -> dict:
+    par = max(1, math.ceil(width_bits / m["width_bits"]))           # side by side for the width
+    ser = max(1, math.ceil(capacity_bytes / (m["bytes"] * par)))     # stacked for the capacity
+    n = par * ser
+    leak = n * m["leakage_w"] if m.get("leakage_w") is not None else (n * m["bits"] * leak_per_bit if leak_per_bit else None)
+    return {"source": source, "macro": m["name"], "macros": n, "parallel": par, "stacked": ser,
+            "capacity_bytes": n * m["bytes"], "width_bits": par * m["width_bits"],
+            "access_pj": par * m["access_pj"], "pj_per_byte": m["pj_per_byte"],
+            "area_um2": n * m["area_um2"], "leakage_w": leak, "min_period_s": m.get("min_period_s"),
+            "access_s": m.get("access_s"), "about": SOURCES[source]}
+
+
+def memory(capacity_bytes: float, width_bits: int = 32, source: str = "openram", macro: str | None = None,
+           process: str = "sky130") -> dict:
+    """A memory of at least this capacity that delivers `width_bits` per access, on this process, and what it costs."""
     if source not in SOURCES:
         raise ValueError(f"memory source must be one of {', '.join(SOURCES)}")
+    if source not in sources_for(process):
+        raise ValueError(f"On {process}, memories come from {', '.join(sources_for(process))}")
     capacity_bytes = max(1.0, float(capacity_bytes))
     width_bits = max(1, int(width_bits))
     if source == "openram":
         m = macros().get(macro) if macro else choose_macro(width_bits)
         if not m:
             raise ValueError("The sky130 SRAM macros aren't installed: rerun the installer (it adds sky130_sram_macros)")
-        par = max(1, math.ceil(width_bits / m["width_bits"]))           # side by side for the width
-        ser = max(1, math.ceil(capacity_bytes / (m["bytes"] * par)))     # stacked for the capacity
-        n = par * ser
-        return {"source": "openram", "macro": m["name"], "macros": n, "parallel": par, "stacked": ser,
-                "capacity_bytes": n * m["bytes"], "width_bits": par * m["width_bits"],
-                "access_pj": par * m["access_pj"], "pj_per_byte": m["pj_per_byte"],
-                "area_um2": n * m["area_um2"], "leakage_w": n * m["leakage_w"], "min_period_s": m["min_period_s"],
-                "access_s": m["access_s"], "about": SOURCES["openram"]}
+        return _from_macros(m, capacity_bytes, width_bits, "openram")
+    if source == "asap7_sram":
+        from . import finfet
+        banks = finfet.bank_macros()
+        m = banks.get(macro) if macro else choose_macro(width_bits, banks)
+        if not m:
+            raise ValueError("ASAP7's SRAM banks aren't installed: rerun the installer")
+        col = finfet.sram(64) if finfet.status()["ready"] else None
+        return _from_macros(m, capacity_bytes, width_bits, "asap7_sram", col["leakage_w_per_cell"] if col else None)
     if source == "transistor":
+        bits = capacity_bytes * 8
+        if process == "asap7":
+            from . import finfet
+            if not finfet.status()["ready"]:
+                raise ValueError("The 7 nm transistor simulation needs OpenVAF and ASAP7's models: " + finfet.status()["install"])
+            col = finfet.sram(64)
+            dens = min((b["um2_per_bit"] for b in finfet.bank_macros().values()), default=TEXTBOOK_SRAM_UM2_PER_BIT)
+            e_bit = col["read_energy_per_bit_j"] * 1e12
+            return {"source": "transistor", "capacity_bytes": capacity_bytes, "width_bits": width_bits,
+                    "access_pj": e_bit * width_bits, "pj_per_byte": e_bit * 8, "area_um2": bits * dens,
+                    "leakage_w": bits * col["leakage_w_per_cell"], "min_period_s": None, "access_s": col["read_time_s"],
+                    "about": SOURCES["transistor"] + " (7 nm: ASAP7 FinFET SRAM transistors; area at the banks' layout density)"}
         t = transistor_sram()
         if not t:
             raise ValueError("The transistor-level SRAM simulation needs ngspice and the sky130 models")
-        bits = capacity_bytes * 8
         return {"source": "transistor", "capacity_bytes": capacity_bytes, "width_bits": width_bits,
                 "access_pj": t["read_pj_per_bit"] * width_bits, "pj_per_byte": t["pj_per_byte"],
                 "area_um2": bits * (t["cell_area_um2"] or TEXTBOOK_SRAM_UM2_PER_BIT), "leakage_w": None,
@@ -140,8 +186,47 @@ def memory(capacity_bytes: float, width_bits: int = 32, source: str = "openram",
 
 
 def catalog() -> dict:
-    """What the memory sources give, side by side (the page's memory table)."""
-    t = transistor_sram()
-    return {"macros": list(macros().values()), "transistor": t,
+    """What the memory sources give, side by side, per process (the page's memory table)."""
+    from . import finfet
+    st = finfet.status()
+    a7 = {"banks": list(finfet.bank_macros().values()), "transistor": None, "validation": None}
+    if st["ready"]:
+        try:
+            a7["transistor"], a7["validation"] = finfet.sram(64), finfet.validate()
+        except RuntimeError:
+            pass
+    return {"macros": list(macros().values()), "transistor": transistor_sram(), "asap7": a7,
             "textbook": {"pj_per_byte": TEXTBOOK_SRAM_PJ_PER_BYTE, "um2_per_bit": TEXTBOOK_SRAM_UM2_PER_BIT},
-            "dram_pj_per_byte": DRAM_PJ_PER_BYTE, "sources": SOURCES}
+            "dram_pj_per_byte": DRAM_PJ_PER_BYTE, "dram": dram_types(), "sources": SOURCES}
+
+
+# ---------- DRAM: per type, each figure with its source and what kind of number it is ----------
+
+DRAM_TYPES = {
+    "textbook": {"label": "DDR, textbook (Horowitz, 45 nm era)", "pj_per_bit": 20.0, "gbps_per_device": None,
+                 "kind": "textbook", "source": "M. Horowitz, ISSCC 2014: DRAM 1.3-2.6 nJ per 64 bits (low end)"},
+    "lpddr4": {"label": "LPDDR4", "pj_per_bit": 3.0, "gbps_per_device": 8.5, "kind": "design target",
+               "source": "JEDEC Mobile Forum 2013 (M. Greenberg): LPDDR4 target of 3 mW/Gbps; a target, not a measurement"},
+    "gddr5": {"label": "GDDR5", "pj_per_bit": 14.0, "gbps_per_device": 32.0, "kind": "estimate",
+              "source": "M. O'Connor et al., Fine-Grained DRAM, MICRO 2017, Fig. 1a: GDDR5 access energy 14.0 pJ/bit"},
+    "hbm2": {"label": "HBM2", "pj_per_bit": 3.97, "gbps_per_device": 256.0, "kind": "estimate",
+             "breakdown_pj_per_bit": {"activation": 1.21, "data movement inside the die": 2.24, "I/O": 0.3},
+             "source": "M. O'Connor et al., Fine-Grained DRAM, MICRO 2017, Sec. 2: HBM2 about 3.97 pJ/bit (activation 1.21, "
+                       "on-die data movement 2.24, interposer I/O 0.3)"},
+    "hbm4": {"label": "HBM4", "pj_per_bit": 6.5, "pj_per_bit_range": [6.24, 6.73], "gbps_per_device": 2048.0,
+             "kind": "model calibrated on real chips",
+             "source": "A. Olgun et al., Understanding the Power Consumption of Modern High Bandwidth Memory, arXiv:2610.14244 "
+                       "(2026): HBM4 read energy 6.24-6.73 pJ/bit at 4.8-8.0 Gbps/pin, from a model calibrated on real HBM2 "
+                       "chips and validated on H200 HBM3E power within 2.4 %"},
+}
+
+
+def dram_types() -> dict:
+    return DRAM_TYPES
+
+
+def dram_pj_per_byte(kind: str | None) -> float:
+    kind = kind or "textbook"
+    if kind not in DRAM_TYPES:
+        raise ValueError(f"dram must be one of {', '.join(DRAM_TYPES)}")
+    return DRAM_TYPES[kind]["pj_per_bit"] * 8

@@ -7,6 +7,11 @@ with each release. Results are only comparable within one protocol version.
 ## [Unreleased]
 
 ### Added
+- **Memories measured at both processes.** 7 nm transistors in ngspice (ASAP7's BSIM-CMG models via OpenVAF,
+  validated against the cell library within 9 % on average), ASAP7's 7 nm SRAM banks (layout area, liberty timing and
+  energy) with Blocky's own 7 nm SRAM column as a cross-check, DRAM types with cited energies (DDR, LPDDR4, GDDR5,
+  HBM2, HBM4), and sky130's SRAM macros simulated whole at transistor level. The installer adds OpenVAF, BSIM-CMG and
+  ASAP7's models and banks.
 - **A 7 nm process: ASAP7.** The predictive 7 nm FinFET kit (Arizona State University and Arm) as a second process for
   synthesis, layout, gate-level simulation and every accelerator architecture; tiles measured on both processes; the
   same design compared across them. The installer adds the kit (about 50 MB, pinned commits). 7 nm memories use

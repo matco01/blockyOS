@@ -45,17 +45,30 @@ type DesignRow = { design: string; arch: string; units: number | null; energy_pe
   utilization: number | null; accuracy: number; checked: { results_checked: number; mismatches: number } | null; area_mm2: Record<string, number> };
 type Compare = { format: string; workload: string; scope: string; designs: DesignRow[]; welch_energy: { a: string; b: string; diff?: number; ci95?: number | null; clear?: boolean | null }[] };
 type Macro = { name: string; words: number; width_bits: number; bytes: number; area_um2: number; um2_per_bit: number; leakage_w: number; min_period_s: number; access_s: number; access_pj: number; pj_per_byte: number };
-type Catalog = { macros: Macro[]; transistor: { read_pj_per_bit: number; pj_per_byte: number; read_path_s: number; cell_area_um2: number } | null;
+type Bank = { name: string; words: number; width_bits: number; bytes: number; area_um2: number; um2_per_bit: number; access_pj: number; pj_per_byte: number; access_s: number };
+type Col7 = { rows: number; read_time_s: number; read_energy_per_bit_j: number; write_energy_per_bit_j: number; write_time_s: number; leakage_w_per_cell: number; method: string };
+type Valid = { mean_abs_error: number; max_abs_error: number; points: { slew_ps: number; load_ff: number; fall_ps: number; fall_lib_ps: number; rise_ps: number; rise_lib_ps: number }[]; method: string };
+type Dram = { label: string; pj_per_bit: number; kind: string; source: string; gbps_per_device: number | null };
+type Catalog = { asap7: { banks: Bank[]; transistor: Col7 | null; validation: Valid | null }; dram: Record<string, Dram>;
+  macros: (Macro & { energy_from?: string; access_pj_openram?: number })[]; transistor: { read_pj_per_bit: number; pj_per_byte: number; read_path_s: number; cell_area_um2: number } | null;
   textbook: { pj_per_byte: number; um2_per_bit: number }; dram_pj_per_byte: number; sources: Record<string, string> };
 
 const ARCHS: [Arch, string][] = [["systolic", "Systolic array"], ["vector", "GPU-like vector core"], ["nmc", "Near-memory (SRAM banks + lanes)"]];
-const SOURCES: [string, string][] = [["openram", "sky130 SRAM macros (OpenRAM)"], ["transistor", "Blocky's transistor simulation (lower bound)"], ["textbook", "Textbook (45 nm)"]];
+const SOURCES: [string, string][] = [["openram", "sky130 SRAM macros (OpenRAM)"], ["asap7_sram", "ASAP7 7 nm SRAM banks"],
+  ["transistor", "Blocky's transistor simulation (lower bound)"], ["textbook", "Textbook (45 nm)"]];
+const DRAMS: [string, string][] = [["textbook", "DDR, textbook (20 pJ/bit)"], ["lpddr4", "LPDDR4 (3 pJ/bit, JEDEC target)"], ["gddr5", "GDDR5 (14 pJ/bit)"],
+  ["hbm2", "HBM2 (3.97 pJ/bit)"], ["hbm4", "HBM4 (≈6.5 pJ/bit)"]];
+function DramSelect({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  return <label>DRAM type<select className="field select" value={value} onChange={(e) => onChange(e.target.value)}>{DRAMS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></label>;
+}
 const pct = (x: number | null | undefined, d = 1) => (x == null ? "–" : `${(x * 100).toFixed(d)}%`);
 const stat = (s: Stat | undefined, unit: string) => (!s || s.mean == null ? "–" : `${si(s.mean, unit)}${s.ci95 != null ? ` ± ${si(s.ci95, unit)}` : ""}`);
 const pj = (s: Stat) => ({ ...s, mean: (s.mean ?? 0) * 1e-12, ci95: s.ci95 != null ? s.ci95 * 1e-12 : null });
 const tileName = (x: { kind: string; rows: number | null; cols: number | null; dataflow: string; lanes: number | null; format: string; process?: string }) =>
   `${x.kind === "systolic" ? `systolic ${x.rows}×${x.cols} ${x.dataflow.replace(/_pe.*/, " (own unit)")}` : x.kind === "nmc" ? `near-memory lanes (${x.lanes})` : `vector core ${x.lanes} lanes`} ${x.format}${x.process === "asap7" ? " · ASAP7 7 nm" : " · sky130"}`;
-const sourcesFor = (proc: string) => (proc === "sky130" ? SOURCES : SOURCES.filter(([k]) => k === "textbook"));
+const sourcesFor = (proc: string) => SOURCES.filter(([k]) => (proc === "sky130" ? k !== "asap7_sram" : k !== "openram"));
+const firstSource = (proc: string) => sourcesFor(proc)[0][0];
+const validSource = (proc: string, src?: string) => (src && sourcesFor(proc).some(([k]) => k === src) ? src : firstSource(proc));
 
 function useJob<T>(get: (id: number) => Promise<unknown>) {
   const [job, setJob] = useState<Job<T> | null>(null);
@@ -112,7 +125,7 @@ export default function AcceleratorLevel({ onApply, target }: { onApply?: (x: Re
 
 // ---------- 1. Design and run ----------
 
-const DESIGN0 = { process: "sky130", rows: 8, cols: 8, lanes: 8, banks: 4, reuse: 2, bank_macros: 1, dataflow: "ws", format: "int8", mem_source: "openram",
+const DESIGN0 = { process: "sky130", rows: 8, cols: 8, lanes: 8, banks: 4, reuse: 2, bank_macros: 1, dataflow: "ws", format: "int8", mem_source: "openram", dram: "textbook",
   weight_kb: 16, act_kb: 16, out_kb: 16, dram_bytes_per_cycle: 8, workload: "digits", batch: 64 };
 
 function DesignTab() {
@@ -166,7 +179,7 @@ function DesignTab() {
           </>}
           <label>Number format<select className="field select" value={cfg.format} onChange={(e) => set("format", e.target.value)}>
             <option value="int8">int8 (8-bit weights and activations)</option><option value="int4">int4 (4-bit)</option></select></label>
-          <ProcessSelect value={cfg.process} onChange={(v) => setCfg({ ...cfg, process: v, mem_source: v === "sky130" ? cfg.mem_source : "textbook" })} />
+          <ProcessSelect value={cfg.process} onChange={(v) => setCfg({ ...cfg, process: v, mem_source: validSource(v, cfg.mem_source) })} />
           <label>Memories from<select className="field select" value={cfg.mem_source} onChange={(e) => set("mem_source", e.target.value)}>
             {sourcesFor(cfg.process).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></label>
           {arch !== "nmc" && <>
@@ -174,6 +187,7 @@ function DesignTab() {
             {num("out_kb", "Partial-sum buffer (KB)", 0.0625, 1e6, "any")}
           </>}
           {arch === "systolic" && num("dram_bytes_per_cycle", "DRAM bandwidth (bytes per cycle)", 0.01, 1e5, "any")}
+          <DramSelect value={cfg.dram} onChange={(v) => setCfg({ ...cfg, dram: v })} />
           <label>Model to run<select className="field select" value={cfg.workload} onChange={(e) => set("workload", e.target.value)}>
             <option value="digits">Digit reader (64 → 16 → 10)</option><option value="lm">Tiny language model (96 → 64 → 32)</option></select></label>
           {num("batch", "Inputs at once (batch)", 1, 360)}
@@ -343,7 +357,7 @@ function TileTab({ tiles, onBuilt }: { tiles: TileSummary[]; onBuilt: () => void
 function ChipTab({ tiles, onApply }: { tiles: TileSummary[]; onApply?: (x: Record<string, number>) => void }) {
   const [arch, setArch] = useState<Arch>("systolic");
   const [cfg, setCfg] = useState({ process: "sky130", tile: "", rows: 128, banks: 1024, reuse: 2, bank_macros: 1, cores: 64, lanes: 16, sram_mb: 8, buffer_kb: 512,
-    dram_gbps: 100, model: "transformer", batch: 1, context: 2048, clock_mhz: 0, mem_source: "openram" });
+    dram_gbps: 100, model: "transformer", batch: 1, context: 2048, clock_mhz: 0, mem_source: "openram", dram: "hbm2" });
   const [presets, setPresets] = useState<ArchPresets | null>(null);
   const [res, setRes] = useState<Scale | null>(null);
   const [busy, setBusy] = useState(false), [err, setErr] = useState(""), [saved, setSaved] = useState(false);
@@ -357,7 +371,7 @@ function ChipTab({ tiles, onApply }: { tiles: TileSummary[]; onApply?: (x: Recor
     if (!tile) return;
     setBusy(true); setErr(""); setSaved(false);
     try {
-      setRes(await api.accelScale({ arch, process: cfg.process, format: tile.format, mem_source: cfg.process === "sky130" ? cfg.mem_source : "textbook", dram_gbps: cfg.dram_gbps, model: cfg.model, batch: cfg.batch, context: cfg.context,
+      setRes(await api.accelScale({ arch, process: cfg.process, format: tile.format, mem_source: validSource(cfg.process, cfg.mem_source), dram: cfg.dram, dram_gbps: cfg.dram_gbps, model: cfg.model, batch: cfg.batch, context: cfg.context,
         ...(cfg.clock_mhz ? { clock_hz: cfg.clock_mhz * 1e6 } : {}),
         ...(arch === "systolic" ? { dataflow: tile.dataflow.replace(/_pe.*/, ""), rows: cfg.rows, cols: cfg.rows, sram_mb: cfg.sram_mb, buffer_kb: cfg.buffer_kb } : {}),
         ...(arch === "nmc" ? { banks: cfg.banks, reuse: cfg.reuse, bank_macros: cfg.bank_macros, buffer_kb: cfg.buffer_kb } : {}),
@@ -379,9 +393,10 @@ function ChipTab({ tiles, onApply }: { tiles: TileSummary[]; onApply?: (x: Recor
             {arch === "systolic" && <>{n("rows", "Array side (units)", 4, 1024)}{n("sram_mb", "On-chip SRAM (MB)", 0.01, 4096)}{n("buffer_kb", "Of which activation and sum buffers (KB each)", 1, 1e6)}</>}
             {arch === "nmc" && <>{n("banks", "Banks (weights spread over them)", 1, 1000000)}{n("reuse", "Tokens sharing each weight read", 1, 64)}{n("bank_macros", "Macros side by side per bank", 1, 8)}{n("buffer_kb", "Activation memory (KB)", 1, 1e6)}</>}
             {arch === "vector" && <>{n("cores", "Cores", 1, 100000)}{n("lanes", "Lanes per core", 1, 64)}{n("sram_mb", "On-chip SRAM (MB)", 0.01, 4096)}</>}
-            <label>Memories from<select className="field select" value={cfg.process === "sky130" ? cfg.mem_source : "textbook"} onChange={(e) => setCfg({ ...cfg, mem_source: e.target.value })}>
+            <label>Memories from<select className="field select" value={validSource(cfg.process, cfg.mem_source)} onChange={(e) => setCfg({ ...cfg, mem_source: e.target.value })}>
               {sourcesFor(cfg.process).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></label>
             {n("clock_mhz", "Clock (MHz, 0 = the tile's and memory's)", 0, 5000)}
+            <DramSelect value={cfg.dram} onChange={(v) => setCfg({ ...cfg, dram: v })} />
             {n("dram_gbps", "DRAM bandwidth (GB/s)", 1, 100000)}
             <label>Model<select className="field select" value={cfg.model} onChange={(e) => setCfg({ ...cfg, model: e.target.value })}>
               {Object.entries(presets?.models ?? { transformer: { name: "transformer" } }).map(([k, m]) => <option key={k} value={k}>{m.name}</option>)}</select></label>
@@ -426,7 +441,7 @@ function ChipTab({ tiles, onApply }: { tiles: TileSummary[]; onApply?: (x: Recor
 
 // ---------- 4. Compare ----------
 
-type CDesign = { arch: Arch | "imprint"; process?: string; rows?: number; dataflow?: string; lanes?: number; banks?: number; reuse?: number; mem_source?: string; weight_kb?: number; act_kb?: number; out_kb?: number };
+type CDesign = { arch: Arch | "imprint"; process?: string; dram?: string; rows?: number; dataflow?: string; lanes?: number; banks?: number; reuse?: number; mem_source?: string; weight_kb?: number; act_kb?: number; out_kb?: number };
 const COMPARE0: CDesign[] = [
   { arch: "systolic", rows: 8, dataflow: "ws", mem_source: "openram", weight_kb: 2, act_kb: 2, out_kb: 2 },
   { arch: "vector", lanes: 64, mem_source: "openram", weight_kb: 2, act_kb: 2, out_kb: 2 },
@@ -465,8 +480,9 @@ function CompareTab() {
                 <label>Dataflow<select className="field select" value={d.dataflow ?? "ws"} onChange={(e) => upd(i, { dataflow: e.target.value })}><option value="ws">weight-stationary</option><option value="os">output-stationary</option></select></label></>}
               {d.arch === "vector" && small(i, "lanes", "Lanes", 2, 64)}
               {d.arch === "nmc" && <>{small(i, "banks", "Banks", 1, 64)}{small(i, "reuse", "Rows per read", 1, 16)}</>}
-              <ProcessSelect value={d.process ?? "sky130"} onChange={(v) => upd(i, { process: v, ...(v !== "sky130" ? { mem_source: "textbook" } : {}) })} />
-              {d.arch !== "imprint" && <label>Memories<select className="field select" value={(d.process ?? "sky130") === "sky130" ? d.mem_source ?? "openram" : "textbook"} onChange={(e) => upd(i, { mem_source: e.target.value })}>
+              <DramSelect value={d.dram ?? "textbook"} onChange={(v) => upd(i, { dram: v })} />
+              <ProcessSelect value={d.process ?? "sky130"} onChange={(v) => upd(i, { process: v, mem_source: validSource(v, d.mem_source) })} />
+              {d.arch !== "imprint" && <label>Memories<select className="field select" value={validSource(d.process ?? "sky130", d.mem_source)} onChange={(e) => upd(i, { mem_source: e.target.value })}>
                 {sourcesFor(d.process ?? "sky130").map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></label>}
             </div>
             <button className="icon-btn danger" title="Remove this design" disabled={designs.length <= 1} onClick={() => setDesigns(designs.filter((_, k) => k !== i))}><Trash2 /></button>
@@ -515,7 +531,8 @@ function MemoriesTab() {
         <table className="arch-table">
           <thead><tr><th>Macro</th><th>Words × bits</th><th>Capacity</th><th>Energy per access</th><th>Per byte</th><th>Area</th><th>Per bit</th><th>Fastest clock</th><th>Leakage</th></tr></thead>
           <tbody>{cat.macros.map((m) => (
-            <tr key={m.name}><td>{m.name.replace("sky130_sram_", "")}</td><td>{m.words} × {m.width_bits}</td><td>{si(m.bytes, "B")}</td><td>{si(m.access_pj * 1e-12, "J")}</td>
+            <tr key={m.name}><td>{m.name.replace("sky130_sram_", "")}</td><td>{m.words} × {m.width_bits}</td><td>{si(m.bytes, "B")}</td>
+              <td>{si(m.access_pj * 1e-12, "J")}<div className="row-sub">{m.energy_from}{m.access_pj_openram ? ` (OpenRAM said ${si(m.access_pj_openram * 1e-12, "J")})` : ""}</div></td>
               <td>{si(m.pj_per_byte * 1e-12, "J")}</td><td>{(m.area_um2 * 1e-6).toFixed(3)} mm²</td><td>{m.um2_per_bit.toFixed(1)} µm²</td><td>{si(1 / m.min_period_s, "Hz")}</td><td>{si(m.leakage_w, "W")}</td></tr>))}</tbody>
         </table>}
       <dl className="arch-dl ac-dl">
@@ -523,6 +540,24 @@ function MemoriesTab() {
         <dt>Textbook (45 nm)</dt><dd>{si(cat.textbook.pj_per_byte * 1e-12, "J")} per byte, {cat.textbook.um2_per_bit} µm² per bit (illustrative)</dd>
         <dt>DRAM (always textbook)</dt><dd>{si(cat.dram_pj_per_byte * 1e-12, "J")} per byte</dd>
       </dl>
+      <h3 className="arch-h">7 nm (ASAP7)</h3>
+      {cat.asap7.validation && <p className="row-sub">ASAP7's FinFET transistor models in ngspice (BSIM-CMG via OpenVAF), checked against the cell library: its
+        extracted inverter's delays differ from the library's by {pct(cat.asap7.validation.mean_abs_error)} on average (at most {pct(cat.asap7.validation.max_abs_error)}) over
+        {" "}{cat.asap7.validation.points.length} points of its table.</p>}
+      {cat.asap7.banks.length > 0 && <div className="ac-scroll"><table className="arch-table">
+        <thead><tr><th>ASAP7 SRAM bank</th><th>Words × bits</th><th>Capacity</th><th>Read energy</th><th>Per byte</th><th>Area</th><th>Per bit</th><th>Clock to output</th></tr></thead>
+        <tbody>{cat.asap7.banks.map((b) => (
+          <tr key={b.name}><td>{b.name.replace("srambank_", "").replace("_6t122", "")}</td><td>{b.words} × {b.width_bits}</td><td>{si(b.bytes, "B")}</td><td>{si(b.access_pj * 1e-12, "J")}</td>
+            <td>{si(b.pj_per_byte * 1e-12, "J")}</td><td>{(b.area_um2 * 1e-6).toFixed(5)} mm²</td><td>{b.um2_per_bit.toFixed(3)} µm²</td><td>{si(b.access_s, "s")}</td></tr>))}</tbody>
+      </table></div>}
+      {cat.asap7.transistor && <dl className="arch-dl ac-dl">
+        <dt>Blocky's 7 nm SRAM column ({cat.asap7.transistor.rows} rows)</dt><dd>read {si(cat.asap7.transistor.read_energy_per_bit_j, "J")} per bit in {si(cat.asap7.transistor.read_time_s, "s")};
+          write {si(cat.asap7.transistor.write_energy_per_bit_j, "J")} per bit; leakage {si(cat.asap7.transistor.leakage_w_per_cell, "W")} per cell</dd></dl>}
+      <h3 className="arch-h">DRAM types</h3>
+      <div className="ac-scroll"><table className="arch-table">
+        <thead><tr><th>DRAM</th><th>Energy per bit</th><th>What kind of number</th><th>Source</th></tr></thead>
+        <tbody>{Object.entries(cat.dram).map(([k, d]) => <tr key={k}><td>{d.label}</td><td>{d.pj_per_bit} pJ</td><td>{d.kind}</td><td className="row-sub">{d.source}</td></tr>)}</tbody>
+      </table></div>
       <ul className="ac-welch">{Object.entries(cat.sources).map(([k, v]) => <li key={k}><b>{k}</b>: {v}</li>)}</ul>
     </section>
   );

@@ -13,10 +13,10 @@ LLAMA_SRC=/home/blocky/llama.cpp
 echo "==> User and folders"
 id blocky >/dev/null 2>&1 || useradd -m -s /bin/bash blocky
 # Everything the service (user blocky) writes: besides models and data, engine builds and Hugging Face checkpoints.
-mkdir -p "$PREFIX/models" "$PREFIX/data" "$PREFIX/engines" "$PREFIX/hf" "$PREFIX/pdks" "$PREFIX/eda" /etc/blocky
+mkdir -p "$PREFIX/models" "$PREFIX/data" "$PREFIX/engines" "$PREFIX/hf" "$PREFIX/pdks" "$PREFIX/eda" "$PREFIX/eda-va" /etc/blocky
 # On the device the code is copied here; in WSL dev it's a link to the Windows folder.
 [[ -e "$PREFIX/app" ]] || ln -s "$REPO_DIR" "$PREFIX/app"
-chown -R blocky:blocky "$PREFIX/models" "$PREFIX/data" "$PREFIX/engines" "$PREFIX/hf" "$PREFIX/pdks" "$PREFIX/eda"
+chown -R blocky:blocky "$PREFIX/models" "$PREFIX/data" "$PREFIX/engines" "$PREFIX/hf" "$PREFIX/pdks" "$PREFIX/eda" "$PREFIX/eda-va"
 
 echo "==> System packages"
 # bubblewrap = sandbox for running model-written code in the coding tests (no network, read-only).
@@ -94,6 +94,35 @@ if [[ ! -f "$A7/lib/asap7sc7p5t_SEQ_RVT_TT_nldm_220123.lib" ]]; then
     gunzip -f "$A7"/lib/*.gz
     chown -R blocky:blocky "$A7"
   ) || echo "    (ASAP7 not installed: Chip Studio works at 130 nm; rerun the installer to add 7 nm)"
+fi
+
+echo "==> 7 nm transistors and memories (ASAP7 models and SRAM banks, OpenVAF, BSIM-CMG; skipped if offline)"
+# ASAP7's BSIM-CMG transistor models, its extracted cell netlists (to validate the models against the cell library) and
+# its generated SRAM banks; OpenVAF-Reloaded (compiles Verilog-A device models for ngspice) and Berkeley's BSIM-CMG
+# Verilog-A source. Pinned versions.
+ASAP7_PDK=58d72c9d291e186a77468586ab0c43d8a21eda6a
+ASAP7_SRAM=522eeccbccefcd66e61893fa1059df24d95e9f86
+VA_MODELS=bae7b09f6c423cad8564a220151d894619e30d1b
+OPENVAF=openvaf-reloaded-osdi_0.4-153-g2e066436-linux_x64.tar.gz
+VA="$PREFIX/eda-va"
+if [[ -d "$A7/lib" && ! -f "$VA/bsimcmg.osdi" ]]; then
+  ( set -e
+    mkdir -p "$A7/models" "$A7/spice" "$A7/sram/lib" "$A7/sram/lef" "$VA/bsimcmg" "$VA/openvaf"
+    curl -fsSL -o "$A7/models/7nm_TT_160803.pm" "https://raw.githubusercontent.com/The-OpenROAD-Project/asap7_pdk_r1p7/$ASAP7_PDK/models/hspice/7nm_TT_160803.pm"
+    curl -fsSL -o "$A7/spice/asap7sc7p5t_28_R.sp" "https://raw.githubusercontent.com/The-OpenROAD-Project/asap7sc7p5t_28/$ASAP7_CELLS/CDL/xAct3D_extracted/asap7sc7p5t_28_R.sp"
+    B="https://raw.githubusercontent.com/The-OpenROAD-Project/asap7_sram_0p0/$ASAP7_SRAM/generated"
+    for r in 64 128 256; do for w in 16 32 64; do n="srambank_${r}x4x${w}_6t122"
+      curl -fsSL -o "$A7/sram/lib/$n.lib" "$B/LIB/$n.lib"; curl -fsSL -o "$A7/sram/lef/$n.lef" "$B/LEF/$n.lef"; done; done
+    curl -fsSL -o "$VA/openvaf.tar.gz" "https://fides.fe.uni-lj.si/openvaf/download/$OPENVAF"
+    tar -xzf "$VA/openvaf.tar.gz" -C "$VA/openvaf" && rm "$VA/openvaf.tar.gz"
+    V="https://raw.githubusercontent.com/dwarning/VA-Models/$VA_MODELS/code/bsimcmg/vacode"
+    for f in Changelog LICENSE.txt bsimcmg.va bsimcmg_body.include bsimcmg_checking.include bsimcmg_initialization.include              bsimcmg_macros.include bsimcmg_noise.include bsimcmg_parameters.include bsimcmg_variables.include constants.vams disciplines.vams; do
+      curl -fsSL -o "$VA/bsimcmg/$f" "$V/$f"
+    done
+    (cd "$VA/bsimcmg" && "$VA/openvaf/openvaf-r" bsimcmg.va -o "$VA/bsimcmg.osdi" >/dev/null)
+    echo "pdk $ASAP7_PDK sram $ASAP7_SRAM va-models $VA_MODELS openvaf $OPENVAF" >> "$A7/VERSION"
+    chown -R blocky:blocky "$A7" "$VA"
+  ) || echo "    (7 nm transistor simulation not installed: 7 nm memories fall back to textbook values)"
 fi
 
 echo "==> OpenROAD (Chip Studio's real layouts; skipped if offline)"

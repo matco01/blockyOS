@@ -652,6 +652,33 @@ second on ASAP7. **At 7 nm the arithmetic almost disappears from the energy**: t
 falls from 2.7 to 0.09 nJ, and on a 1.3B-class transformer the full chip's compute energy per token falls 30×, while
 memory (still textbook values) is now nearly all of it. Measuring 7 nm memory is the next step.
 
+## Stage 10: memories measured, at both processes (built)
+
+- **7 nm transistors in ngspice** (`backend/app/finfet.py`): ASAP7's BSIM-CMG cards (asap7_pdk_r1p7) run on Berkeley's
+  BSIM-CMG 111.2.1 Verilog-A, compiled by OpenVAF-Reloaded into an ngspice OSDI plugin (`<prefix>/eda-va`). ASAP7's
+  cards are for version 107; the two 107 switches 111 dropped (COREMOD, CAPMOD) are ignored. **Validated**: ASAP7's
+  extracted INVx1 (Calibre xACT parasitics) against the cell library's delay tables: 9 % mean error over 9 table points
+  (21 % at most, at the slowest input edge), Blocky's simulation about 8 % slow throughout.
+- **7 nm SRAM**: ASAP7's generated SRAM banks (asap7_sram_0p0) give area from their layouts (0.036 to 0.061 µm² per
+  bit with periphery, against 17 to 25 µm² for sky130's macros), clock-to-output from their liberty (76 to 143 ps; the
+  files' output tables are in ps and fF whatever their header says) and read energy from their liberty (1.82 pJ per
+  read, the same in every bank size there: treated with care and labelled). Cross-check: Blocky's own 6T column with
+  ASAP7's SRAM transistors (fins 1-2-2 per the bank name), measured as sky130's column is: 1.5 fJ per bit read (bitline
+  and cells, a lower bound), 7.9 ps to a 70 mV margin, 36 pW leakage per cell.
+- **DRAM types with their sources** (`memlib.DRAM_TYPES`): textbook DDR 20 pJ/bit (Horowitz), LPDDR4 3 pJ/bit (JEDEC
+  2013 target, not a measurement), GDDR5 14.0 pJ/bit and HBM2 3.97 pJ/bit (O'Connor et al., MICRO 2017: activation
+  1.21, inside the die 2.24, I/O 0.3), HBM4 6.24 to 6.73 pJ/bit (Olgun et al., arXiv:2610.14244, 2026: a model
+  calibrated on real HBM2 chips and validated on H200 HBM3E power within 2.4 %). Every design picks one.
+- **sky130 macros measured** (`backend/app/sramchar.py`): the macro's whole transistor netlist from the process kit
+  in ngspice with SkyWater's models (deselected, a write, two reads; the word read back checked); a measured macro's
+  read energy replaces OpenRAM's estimate, which stays shown beside it.
+
+With 7 nm memories, the memory-centred chip becomes buildable: on the 1.3B-class transformer at batch 1 (HBM2 at
+1 TB/s), near-memory with 2,048 banks of ASAP7 SRAM (weights resident) generates 945 tokens/s at 5.2 mJ per token in
+187 mm² (5 W), against 101 tokens/s at 36 mJ for a 128 × 128 ASAP7 systolic array streaming its weights from HBM2; on
+sky130 the same near-memory chip needs 80,000 mm². At batch 64 the systolic array passes it (3,438 against 2,942
+tokens/s, 3.9 against 4.3 mJ per token).
+
 ## Papers that seed the Papers tab
 
 | Paper | Question it answers here |
