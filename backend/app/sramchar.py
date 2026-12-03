@@ -3,8 +3,8 @@
 OpenRAM's liberty gives one energy for a read, a write and a deselected cycle alike (an estimate). Here the macro's own
 netlist (the kit's spice/, every transistor, SkyWater's SRAM bitcell devices) runs a few clock cycles with SkyWater's
 typical-corner models: deselected, a write of a known word, two reads of it. Supply energy is integrated per cycle;
-the word read back is checked against the word written, so a wrong simulation can't pass for a measurement. Slow (tens of
-minutes for the 1 KB macro) and cached.
+the word read back is checked against the word written, so a wrong simulation can't pass for a measurement. Slow (hours
+for the 1 KB macro on one core) and cached.
 """
 from __future__ import annotations
 
@@ -41,7 +41,7 @@ def _bits_wave(values: list[int], edge: float = 0.1) -> str:
     return _pwl(pts)
 
 
-def characterize(macro: str = "sky130_sram_1kbyte_1rw1r_32x256_8", timeout: int = 7200) -> dict:
+def characterize(macro: str = "sky130_sram_1kbyte_1rw1r_32x256_8", timeout: int = 8 * 3600) -> dict:
     f = config.DATA_DIR / "accel" / f"measured-{macro}.json"
     if f.is_file():
         return json.loads(f.read_text())
@@ -53,10 +53,10 @@ def characterize(macro: str = "sky130_sram_1kbyte_1rw1r_32x256_8", timeout: int 
     ports = _ports(netlist, macro)
     width = m["width_bits"]
     lib = silicon.pdk_root() / "sky130A" / "libs.tech" / "ngspice" / "sky130.lib.spice"
-    # Cycles: 0 deselected, 1 write WORD to address 5, 2 and 3 read address 5, 4 deselected.
-    cyc = 5
-    csb = [1, 0, 0, 0, 1]
-    web = [1, 0, 1, 1, 1]
+    # Cycles: 0 deselected, 1 write WORD to address 5, 2 and 3 read address 5.
+    cyc = 4
+    csb = [1, 0, 0, 0]
+    web = [1, 0, 1, 1]
     addr = 5
     lines = [f"* {macro}, measured", f".lib {lib} tt", f".include {src}", ".options klu", ".option temp=27",
              f"Vdd vdd 0 {VDD}", "Vss vss 0 0",
