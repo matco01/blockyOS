@@ -124,10 +124,13 @@ function NewStudy({ pid, pro, done }: { pid: number; pro: boolean; done: (id: nu
     }
     if (kind === "architecture") return [["context", "Context (tokens)"], ["batch", "Batch"], ["design", "Chip preset"], ["model", "Model preset"]];
     if (kind === "synthesis") return [["bits", "Bits per number"], ["inputs", "Inputs (dot products)"], ["kind", "Design (mac multiplier dot_programmable dot_constant)"]];
-    if (kind === "accelerator") return [["rows", "Array rows"], ["cols", "Array columns"], ["dataflow", "Dataflow (ws os)"], ["format", "Format (int4 int8)"],
+    if (kind === "accelerator") return [["arch", "Architecture (systolic vector nmc)"], ["mem_source", "Memory source (openram transistor textbook)"],
+      ["banks", "Near-memory banks"], ["reuse", "Near-memory input rows per weight read"], ["lanes", "Vector core lanes"],
+      ["rows", "Array rows"], ["cols", "Array columns"], ["dataflow", "Dataflow (ws os)"], ["format", "Format (int4 int8)"],
       ["batch", "Inputs per batch"], ["dram_bytes_per_cycle", "DRAM bytes per cycle"], ["weight_kb", "Weight buffer (KB)"], ["act_kb", "Activation buffer (KB)"],
       ["out_kb", "Output buffer (KB)"], ["workload", "Workload (digits lm)"], ["seed", "Training seed"]];
-    if (kind === "accelerator_chip") return [["batch", "Batch"], ["rows", "Array side"], ["sram_mb", "On-chip SRAM (MB)"], ["dram_gbps", "DRAM bandwidth (GB/s)"],
+    if (kind === "accelerator_chip") return [["arch", "Architecture (systolic vector nmc)"], ["mem_source", "Memory source (openram transistor textbook)"],
+      ["banks", "Near-memory banks"], ["reuse", "Near-memory input rows per weight read"], ["cores", "Vector cores"], ["batch", "Batch"], ["rows", "Array side"], ["sram_mb", "On-chip SRAM (MB)"], ["dram_gbps", "DRAM bandwidth (GB/s)"],
       ["context", "Context (tokens)"], ["model", "Model preset"], ["clock_hz", "Clock (Hz)"]];
     if (kind === "model") return [["chip.adc_bits", "ADC bits"], ["chip.dac_bits", "DAC bits"], ["chip.t_seconds", "Time after programming (s, drift)"],
       ["chip.tile_rows", "Tile rows"], ["chip.g_max_us", "Largest conductance (µS)"], ["chip.prog_noise.sigma", "Programming noise σ"],

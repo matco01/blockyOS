@@ -1,7 +1,19 @@
-"""An AI accelerator ASIC, designed from a few settings and tested the way chip architects do.
+"""AI chips designed from parts and tested the way chip architects do.
 
-A systolic array of multiply-accumulate units (weight-stationary like a TPU, or output-stationary), on-chip buffers
-for weights, activations and partial sums, and DRAM behind them. Blocky:
+Architectures (`arch`), each generated as Verilog and run on real models with every result checked:
+- "systolic": a systolic array of multiply-accumulate units (weight-stationary like a TPU, or output-stationary),
+  with buffers for weights, activations and partial sums, and DRAM behind them; its unit (`pe_verilog`) can be your
+  own Verilog, to try a different multiplier or an approximate one;
+- "vector": a GPU-like vector core (lanes, registers, an instruction per cycle);
+- "nmc": near-memory compute, for chips built around memory: banks of sky130 SRAM macros (OpenRAM), each with its own
+  multiply-accumulate lanes reading one wide word per cycle from its own macro; weights live in the banks and never
+  move; activations are broadcast to every bank;
+- and, for comparison, the network imprinted into logic.
+
+Memories come from `memlib`: the process kit's SRAM macros (area, timing, leakage, OpenRAM's energy estimate), Blocky's
+transistor-level SRAM simulation, or textbook values, chosen per design (`mem_source`) and named in every result.
+
+For each, Blocky:
 
 1. generates the array as Verilog (`verilog_array`);
 2. runs real model layers through it cycle by cycle: a schedule (which tile when, with stalls where the memory can't
@@ -17,19 +29,21 @@ What is modelled rather than built, said wherever results are shown:
   buffering: a tile's data loads while the previous tile computes); partial sums across K tiles add up in the output
   buffer, outside the RTL;
 - bias, ReLU and requantization between layers (a small vector unit that isn't built here);
-- buffer and DRAM energy and SRAM area: values from the literature, not sky130 measurements.
+- DRAM energy (textbook: there is no DRAM in a logic process); SRAM energy per access is OpenRAM's estimate.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import math
+import re
 import shutil
 import tempfile
 import threading
 import time
 from pathlib import Path
 
-from . import archlab, config, imprint, layout, rtl, studies
+from . import archlab, config, imprint, layout, memlib, rtl, studies
 
 FORMATS = {"int4": (4, 4), "int8": (8, 8)}  # (weight bits, signed; activation bits, unsigned: activations follow a ReLU)
 DATAFLOWS = {"ws": "weight-stationary", "os": "output-stationary"}
@@ -38,12 +52,34 @@ WORKLOADS = {"digits": "digit reader (64 → 16 → 10, scikit-learn digits)",
 MAX_K_OS = 1024     # output-stationary accumulators are sized for up to this many products
 PSUM_BYTES = 4      # partial sums in the output buffer
 # Assumed (not measured here): Horowitz, ISSCC 2014, 45 nm; the same values the architecture level uses.
-SRAM_PJ_PER_BYTE = 12.5
-DRAM_PJ_PER_BYTE = 160.0
-SRAM_UM2_PER_BIT = 12.0  # illustrative: small sky130 SRAM macros with their periphery, order of magnitude only
-ASSUMED = (f"Buffers: {SRAM_PJ_PER_BYTE} pJ/byte, DRAM {DRAM_PJ_PER_BYTE} pJ/byte ({archlab.SOURCES['horowitz']}); "
-           f"SRAM area {SRAM_UM2_PER_BIT} µm²/bit (illustrative).")
+DRAM_PJ_PER_BYTE = memlib.DRAM_PJ_PER_BYTE
+
+
+def assumed(src: str) -> str:
+    return f"SRAM: {memlib.SOURCES[src]}. DRAM: {DRAM_PJ_PER_BYTE} pJ/byte ({archlab.SOURCES['horowitz']})."
+
+
+def df_key(c: dict) -> str:
+    """The tile cache's dataflow key: a custom unit gets its own tiles (by a hash of its Verilog)."""
+    if not c.get("pe_verilog"):
+        return c["dataflow"]
+    return f"{c['dataflow']}_pe{hashlib.sha256(c['pe_verilog'].encode()).hexdigest()[:8]}"
+
+
+def memories_of(c: dict) -> dict:
+    """The systolic array's buffers, built from the chosen memory source; each as wide as one array edge per cycle."""
+    src = c["mem_source"]
+    return {"weights": memlib.memory(c["weight_kb"] * 1024, c["cols"] * c["wbits"], src),
+            "activations": memlib.memory(c["act_kb"] * 1024, c["rows"] * c["abits"], src),
+            "partial sums": memlib.memory(c["out_kb"] * 1024, c["cols"] * PSUM_BYTES * 8, src)}
+
+
+def _mem_summary(mems: dict) -> dict:
+    return {k: {x: m.get(x) for x in ("source", "macro", "macros", "capacity_bytes", "width_bits", "pj_per_byte", "area_um2",
+                                       "leakage_w", "min_period_s")} for k, m in mems.items()}
 NREG, NACC = 8, 8   # the vector core's vector registers and accumulators
+ARCHS = {"systolic": "systolic array", "vector": "GPU-like vector core", "nmc": "near-memory compute (SRAM banks with lanes)"}
+MAX_PE_SOURCE = 20_000
 
 
 def _int(body: dict, key: str, lo: int, hi: int, default: int) -> int:
@@ -69,9 +105,25 @@ def config_of(body: dict, max_side: int = 32) -> dict:
         raise ValueError(f"format must be one of {', '.join(FORMATS)}")
     if wl not in WORKLOADS:
         raise ValueError(f"workload must be one of {', '.join(WORKLOADS)}")
+    arch, src = body.get("arch", "systolic"), body.get("mem_source", "openram")
+    if arch not in ARCHS:
+        raise ValueError(f"arch must be one of {', '.join(ARCHS)}")
+    if src not in memlib.SOURCES:
+        raise ValueError(f"mem_source must be one of {', '.join(memlib.SOURCES)}")
+    pe = body.get("pe_verilog") or None
+    if pe is not None:
+        if not isinstance(pe, str) or len(pe) > MAX_PE_SOURCE:
+            raise ValueError(f"pe_verilog must be Verilog text of at most {MAX_PE_SOURCE} characters")
+        if not re.search(r"\bmodule\s+pe\s*\(", pe):
+            raise ValueError("pe_verilog must define `module pe(...)` with the generated unit's ports (see the generated Verilog)")
+        if re.search(r"\$(system|fopen|fwrite|fdisplay|readmem|writemem|dumpfile)", pe):
+            raise ValueError("pe_verilog can't use file or system tasks")
     wb, ab = FORMATS[fmt]
-    return {"rows": _int(body, "rows", 1, max_side, 8), "cols": _int(body, "cols", 1, max_side, 8), "dataflow": df,
-            "format": fmt, "wbits": wb, "abits": ab,
+    return {"arch": arch, "mem_source": src, "pe_verilog": pe,
+            "rows": _int(body, "rows", 1, max_side, 8), "cols": _int(body, "cols", 1, max_side, 8), "dataflow": df,
+            "format": fmt, "wbits": wb, "abits": ab, "lanes": _int(body, "lanes", 1, 64, 8),
+            "banks": _int(body, "banks", 1, 64, 4), "reuse": _int(body, "reuse", 1, 16, 2),
+            "bank_macros": _int(body, "bank_macros", 1, 8, 1),
             "weight_kb": _flt(body, "weight_kb", 0.0625, 1e7, 16.0), "act_kb": _flt(body, "act_kb", 0.0625, 1e7, 16.0),
             "out_kb": _flt(body, "out_kb", 0.0625, 1e7, 16.0),
             "dram_bytes_per_cycle": _flt(body, "dram_bytes_per_cycle", 0.01, 1e5, 8.0),
@@ -132,7 +184,9 @@ def plan(M: int, K: int, N: int, c: dict, last: bool = False) -> tuple[list[dict
     ob = 32 if last else ab
     wbuf, abuf, obuf = c["weight_kb"] * 1024, c["act_kb"] * 1024, c["out_kb"] * 1024
     w_fit = K * N * wb / 8 <= wbuf  # the whole matrix stays in the weight buffer after its first use
-    resident = c.get("weights_resident", False)
+    resident = c.get("weights_resident", False)    # loaded once for every inference: no DRAM traffic for weights
+    in_chip = c.get("inputs_on_chip", False)       # this layer's inputs are the previous layer's outputs, kept on chip
+    out_chip = c.get("outputs_on_chip", False)     # its outputs stay on chip for the next layer
     steps = []
     if c["dataflow"] == "ws":
         mc_max = min(M, int(obuf // (C * PSUM_BYTES)))
@@ -146,10 +200,11 @@ def plan(M: int, K: int, N: int, c: dict, last: bool = False) -> tuple[list[dict
                 for k0 in range(0, K, R):
                     kc = min(R, K - k0)
                     load = 0.0 if resident or (w_fit and m0 > 0) else kc * nc * wb / 8
-                    load += 0.0 if a_fit and n0 > 0 else mc * kc * ab / 8
+                    load += 0.0 if in_chip or (a_fit and n0 > 0) else mc * kc * ab / 8
                     steps.append({"m0": m0, "mc": mc, "n0": n0, "nc": nc, "k0": k0, "kc": kc, "cycles": _tile_cycles(c, mc, K),
-                                  "load": load, "store": mc * nc * ob / 8 if k0 + R >= K else 0.0, "macs": mc * kc * nc,
-                                  "sram": kc * nc * wb / 8 + mc * kc * ab / 8 + mc * nc * PSUM_BYTES * (2 if k0 else 1)})
+                                  "load": load, "store": mc * nc * ob / 8 if k0 + R >= K and not out_chip else 0.0, "macs": mc * kc * nc,
+                                  "sram_w": kc * nc * wb / 8, "sram_a": mc * kc * ab / 8,
+                                  "sram_o": mc * nc * PSUM_BYTES * (2 if k0 else 1)})
     else:
         if K > MAX_K_OS:
             raise ValueError(f"Output-stationary accumulators here hold sums of up to {MAX_K_OS} products (this layer has {K})")
@@ -159,10 +214,10 @@ def plan(M: int, K: int, N: int, c: dict, last: bool = False) -> tuple[list[dict
             for n0 in range(0, N, C):
                 nc = min(C, N - n0)
                 load = 0.0 if resident or (w_fit and m0 > 0) else K * nc * wb / 8
-                load += 0.0 if a_fit and n0 > 0 else mc * K * ab / 8
+                load += 0.0 if in_chip or (a_fit and n0 > 0) else mc * K * ab / 8
                 steps.append({"m0": m0, "mc": mc, "n0": n0, "nc": nc, "k0": 0, "kc": K, "cycles": _tile_cycles(c, mc, K),
-                              "load": load, "store": mc * nc * ob / 8, "macs": mc * K * nc,
-                              "sram": K * nc * wb / 8 + mc * K * ab / 8 + mc * nc * ob / 8})
+                              "load": load, "store": 0.0 if out_chip else mc * nc * ob / 8, "macs": mc * K * nc,
+                              "sram_w": K * nc * wb / 8, "sram_a": mc * K * ab / 8, "sram_o": mc * nc * ob / 8})
     # Double buffering: a tile's data arrives while the previous tile computes, and its results leave while the next
     # one does; both share the DRAM bandwidth. Whatever doesn't fit in that time is a stall.
     bw, prev, pending = c["dram_bytes_per_cycle"], 0, 0.0
@@ -180,7 +235,9 @@ def summarize(steps: list[dict], tail: int, c: dict, M: int, K: int, N: int) -> 
     macs = M * K * N
     return {"M": M, "K": K, "N": N, "macs": macs, "tiles": len(steps), "cycles": total, "compute_cycles": compute,
             "stall_cycles": stall, "fill_cycles": fill, "utilization": macs / (c["rows"] * c["cols"] * total),
-            "dram_bytes": sum(s["load"] + s["store"] for s in steps), "sram_bytes": sum(s["sram"] for s in steps)}
+            "dram_bytes": sum(s["load"] + s["store"] for s in steps),
+            **{f"sram_{k}_bytes": sum(s[f"sram_{k}"] for s in steps) for k in "wao"},
+            "sram_bytes": sum(s["sram_w"] + s["sram_a"] + s["sram_o"] for s in steps)}
 
 
 # ---------- The array in Verilog ----------
@@ -188,6 +245,38 @@ def summarize(steps: list[dict], tail: int, c: dict, M: int, K: int, N: int) -> 
 def _psum_bits(c: dict) -> int:
     grow = math.ceil(math.log2(max(2, c["rows"] if c["dataflow"] == "ws" else MAX_K_OS)))
     return c["wbits"] + c["abits"] + 1 + grow
+
+
+def pe_template(c: dict) -> str:
+    """Blocky's own unit for this dataflow and format: the starting point for a unit of your own (same ports)."""
+    WB, AB, PW = c["wbits"], c["abits"], _psum_bits(c)
+    if c["dataflow"] == "ws":
+        return "\n".join([
+            "module pe(input clk, input rst, input [%d:0] a_in, input signed [%d:0] p_in, input signed [%d:0] w_in," % (AB - 1, PW - 1, WB - 1),
+            "          input w_shift, input w_swap, output reg [%d:0] a_out, output reg signed [%d:0] p_out, output reg signed [%d:0] w_out);" % (AB - 1, PW - 1, WB - 1),
+            f"  reg signed [{WB - 1}:0] w_act;",
+            "  always @(posedge clk) begin",
+            "    if (rst) begin a_out <= 0; p_out <= 0; w_out <= 0; w_act <= 0; end",
+            "    else begin",
+            "      if (w_shift) w_out <= w_in;          // shadow weight, passed down the column",
+            "      if (w_swap) w_act <= w_out;           // the shadow becomes the weight in use",
+            "      a_out <= a_in;                         // activation moves right",
+            "      p_out <= p_in + $signed({1'b0, a_in}) * w_act;  // partial sum moves down",
+            "    end",
+            "  end",
+            "endmodule", ""])
+    return "\n".join([
+        "module pe(input clk, input rst, input [%d:0] a_in, input signed [%d:0] w_in, input drain, input signed [%d:0] s_in," % (AB - 1, WB - 1, PW - 1),
+        "          output reg [%d:0] a_out, output reg signed [%d:0] w_out, output reg signed [%d:0] s_out);" % (AB - 1, WB - 1, PW - 1),
+        "  always @(posedge clk) begin",
+        "    if (rst) begin a_out <= 0; w_out <= 0; s_out <= 0; end",
+        "    else begin",
+        "      a_out <= a_in;  // activation moves right",
+        "      w_out <= w_in;  // weight moves down",
+        "      s_out <= drain ? s_in : s_out + $signed({1'b0, a_in}) * w_in;  // accumulate here, or shift the sums down",
+        "    end",
+        "  end",
+        "endmodule", ""])
 
 
 def verilog_array(c: dict) -> tuple[str, int]:
@@ -198,32 +287,10 @@ def verilog_array(c: dict) -> tuple[str, int]:
     PW = _psum_bits(c)
     L = [f"// {R} x {C} {DATAFLOWS[c['dataflow']]} systolic array, {c['format']}: {WB}-bit signed weights, "
          f"{AB}-bit unsigned activations, {PW}-bit sums. Generated by Blocky."]
-    if c["dataflow"] == "ws":
-        L += ["module pe(input clk, input rst, input [%d:0] a_in, input signed [%d:0] p_in, input signed [%d:0] w_in," % (AB - 1, PW - 1, WB - 1),
-              "          input w_shift, input w_swap, output reg [%d:0] a_out, output reg signed [%d:0] p_out, output reg signed [%d:0] w_out);" % (AB - 1, PW - 1, WB - 1),
-              f"  reg signed [{WB - 1}:0] w_act;",
-              "  always @(posedge clk) begin",
-              "    if (rst) begin a_out <= 0; p_out <= 0; w_out <= 0; w_act <= 0; end",
-              "    else begin",
-              "      if (w_shift) w_out <= w_in;          // shadow weight, passed down the column",
-              "      if (w_swap) w_act <= w_out;           // the shadow becomes the weight in use",
-              "      a_out <= a_in;                         // activation moves right",
-              "      p_out <= p_in + $signed({1'b0, a_in}) * w_act;  // partial sum moves down",
-              "    end",
-              "  end",
-              "endmodule", ""]
+    if c.get("pe_verilog"):
+        L += ["// The unit (module pe) is the user's own Verilog, with the generated unit's ports.", c["pe_verilog"], ""]
     else:
-        L += ["module pe(input clk, input rst, input [%d:0] a_in, input signed [%d:0] w_in, input drain, input signed [%d:0] s_in," % (AB - 1, WB - 1, PW - 1),
-              "          output reg [%d:0] a_out, output reg signed [%d:0] w_out, output reg signed [%d:0] s_out);" % (AB - 1, WB - 1, PW - 1),
-              "  always @(posedge clk) begin",
-              "    if (rst) begin a_out <= 0; w_out <= 0; s_out <= 0; end",
-              "    else begin",
-              "      a_out <= a_in;  // activation moves right",
-              "      w_out <= w_in;  // weight moves down",
-              "      s_out <= drain ? s_in : s_out + $signed({1'b0, a_in}) * w_in;  // accumulate here, or shift the sums down",
-              "    end",
-              "  end",
-              "endmodule", ""]
+        L += [pe_template(c)]
     L += [f"module systolic(input clk, input rst, input [{R * AB - 1}:0] a_in, input [{C * WB - 1}:0] w_in, input [1:0] ctl,",
           f"                output [{C * PW - 1}:0] p_out);"]
     for i in range(R):
@@ -374,9 +441,20 @@ def _check(rows: list, samples: list[tuple], lane_of=lambda s: s[2]) -> tuple[in
 # ---------- Running a model on the accelerator ----------
 
 def run(body: dict, progress=lambda s: None) -> dict:
+    """A trained network on the chosen architecture, cycle by cycle, every result checked (see run_systolic,
+    run_vcore, run_nmc)."""
+    arch = body.get("arch", "systolic")
+    if arch == "vector":
+        return run_vcore(body, progress)
+    if arch == "nmc":
+        return run_nmc(body, progress)
+    return run_systolic(body, progress)
+
+
+def run_systolic(body: dict, progress=lambda s: None) -> dict:
     """The network's layers through the array: cycles, stalls, traffic, every result checked; energy if a tile of this
     dataflow and format has been built."""
-    c = config_of(body)
+    c = config_of({**body, "arch": "systolic"})
     use_rtl = bool(body.get("rtl", True)) and shutil.which("iverilog") is not None
     progress("training the network (cached after the first time)")
     wl = workload(c)
@@ -385,12 +463,18 @@ def run(body: dict, progress=lambda s: None) -> dict:
     ports, width = _array_ports(c)
     out_layers, rtl_bad, rtl_checked = [], 0, 0
     timeline = []
+    # The same rule as every architecture here: weights stay on chip when the whole network fits in the weight buffer
+    # (loaded once, before any inference); in-between activations stay on chip when they fit in the activation buffer;
+    # the network's input comes from DRAM and its output goes back there.
+    resident = sum(len(L["W"]) * len(L["W"][0]) for L in wl["layers"]) * c["wbits"] / 8 <= c["weight_kb"] * 1024
     with tempfile.TemporaryDirectory(prefix="blocky-accel-") as d:
         for li, layer in enumerate(wl["layers"]):
             W = layer["W"]
             M, K, N = len(inp), len(W), len(W[0])
             last = layer["post"] == "argmax"
-            steps, tail = plan(M, K, N, c, last=last)
+            keep_in = li > 0 and M * K * c["abits"] / 8 <= c["act_kb"] * 1024
+            keep_out = not last and M * N * c["abits"] / 8 <= c["act_kb"] * 1024
+            steps, tail = plan(M, K, N, {**c, "weights_resident": resident, "inputs_on_chip": keep_in, "outputs_on_chip": keep_out}, last=last)
             ref = _matmul(inp, W)
             Y = ref
             if use_rtl:
@@ -411,7 +495,7 @@ def run(body: dict, progress=lambda s: None) -> dict:
     pred = inp
     n = len(pred)
     tot = {k: sum(L[k] for L in out_layers) for k in ("cycles", "compute_cycles", "stall_cycles", "fill_cycles", "macs",
-                                                      "dram_bytes", "sram_bytes")}
+                                                      "dram_bytes", "sram_bytes", "sram_w_bytes", "sram_a_bytes", "sram_o_bytes")}
     tot["utilization"] = tot["macs"] / (c["rows"] * c["cols"] * tot["cycles"])
     tot["stall_share"] = tot["stall_cycles"] / tot["cycles"]
     tot["cycles_per_inference"] = tot["cycles"] / n
@@ -421,28 +505,46 @@ def run(body: dict, progress=lambda s: None) -> dict:
            "accuracy": sum(p == y for p, y in zip(pred, wl["labels"])) / n,
            "float_accuracy": net.get("float_accuracy"), "int_accuracy": net.get("int_accuracy"),
            "verilog": v if len(v) < 300_000 else None,
+           "weights_on_chip": resident,
            "scope": "The array is RTL, run cycle by cycle; the controller and memory system (which tile when, stalls) are "
                     "Blocky's model, played into it. Partial sums across K tiles add up in the output buffer; bias, ReLU "
                     "and requantization between layers run outside the array."}
-    tile = tile_cached("systolic", c["dataflow"], c["format"])
+    mems = memories_of(c)
+    res["memories"] = _mem_summary(mems)
+    res["area_mm2"] = {"buffers": sum(m["area_um2"] for m in mems.values()) * 1e-6}
+    tile = tile_cached("systolic", df_key(c), c["format"])
     if tile:
-        res["energy"] = _run_energy(tot, c["rows"] * c["cols"], n, tile)
-        res["seconds_per_inference"] = tot["cycles_per_inference"] / tile["fmax_hz"]
+        res["energy"] = _run_energy(tot, c["rows"] * c["cols"], n, tile, mems, c["mem_source"])
+        res["area_mm2"]["array (measured tile)"] = c["rows"] * c["cols"] * tile["area_per_pe_um2"] * 1e-6
+        res["seconds_per_inference"] = tot["cycles_per_inference"] / _clock(tile, mems)
+    res["area_mm2"]["total"] = sum(res["area_mm2"].values())
     return res
 
 
-def _run_energy(tot: dict, pes: int, n: int, tile: dict) -> dict:
+def _clock(tile: dict, mems: dict) -> float:
+    """The chip's clock: the tile's, unless a memory macro can't keep up."""
+    f = tile["fmax_hz"]
+    for m in mems.values():
+        if m.get("min_period_s"):
+            f = min(f, 1 / m["min_period_s"])
+    return f
+
+
+def _run_energy(tot: dict, pes: int, n: int, tile: dict, mems: dict, src: str) -> dict:
     """Energy per inference from the measured tile: its energy per unit and cycle while streaming real data (one value
-    per input batch measured, hence an interval) and while idle, scaled by the number of units; buffers and DRAM assumed."""
+    per input batch measured, hence an interval) and while idle, scaled by the number of units; each buffer charged
+    per byte at its memory's energy; DRAM textbook."""
     idle = tile["pj_per_pe_cycle_idle"]
-    mem_pj = tot["sram_bytes"] * SRAM_PJ_PER_BYTE + tot["dram_bytes"] * DRAM_PJ_PER_BYTE
+    sram_pj = (tot["sram_w_bytes"] * mems["weights"]["pj_per_byte"] + tot["sram_a_bytes"] * mems["activations"]["pj_per_byte"]
+               + tot["sram_o_bytes"] * mems["partial sums"]["pj_per_byte"])
+    mem_pj = sram_pj + tot["dram_bytes"] * DRAM_PJ_PER_BYTE
     per = [(pes * (tot["compute_cycles"] * e + (tot["stall_cycles"] + tot["fill_cycles"]) * idle) + mem_pj) / n * 1e-12
            for e in tile["pj_per_pe_cycle_active"]["values"]]
     array_pj = pes * (tot["compute_cycles"] * tile["pj_per_pe_cycle_active"]["mean"] + (tot["stall_cycles"] + tot["fill_cycles"]) * idle)
     return {"per_inference_j": studies.summarize(per),
-            "breakdown_j": {"array (measured tile)": array_pj / n * 1e-12, "buffers (assumed)": tot["sram_bytes"] * SRAM_PJ_PER_BYTE / n * 1e-12,
-                            "DRAM (assumed)": tot["dram_bytes"] * DRAM_PJ_PER_BYTE / n * 1e-12},
-            "per_mac_j": array_pj / tot["macs"] * 1e-12, "tile": tile["key"], "assumed": ASSUMED}
+            "breakdown_j": {"array (measured tile)": array_pj / n * 1e-12, f"SRAM buffers ({src})": sram_pj / n * 1e-12,
+                            "DRAM (textbook)": tot["dram_bytes"] * DRAM_PJ_PER_BYTE / n * 1e-12},
+            "per_mac_j": array_pj / tot["macs"] * 1e-12, "tile": tile["key"], "assumed": assumed(src)}
 
 
 # ---------- The GPU-like vector core ----------
@@ -522,8 +624,8 @@ def _vcore_ports(lanes: int, wb: int, ab: int) -> tuple[list[tuple[str, int]], i
 
 def run_vcore(body: dict, progress=lambda s: None) -> dict:
     """The same network on the GPU-like vector core: instructions, cycles, lanes busy, every result checked."""
-    c = config_of(body)
-    lanes = _int(body, "lanes", 1, 64, 8)
+    c = config_of({**body, "arch": "vector"})
+    lanes = c["lanes"]
     wb, ab = c["wbits"], c["abits"]
     progress("training the network (cached after the first time)")
     wl = workload(c)
@@ -553,27 +655,299 @@ def run_vcore(body: dict, progress=lambda s: None) -> dict:
             cycles = len(lines)  # one instruction per cycle; the last word is the closing no-op
             layers.append({"name": layer["name"], "M": M, "K": K, "N": N, "macs": M * K * N, "cycles": cycles, "instructions": counts,
                            "utilization": M * K * N / (lanes * cycles), "exact": exact,
-                           "sram_bytes": counts["VLDW"] * lanes * wb / 8 + counts["VMACS"] * ab / 8 + counts["VST"] * lanes * PSUM_BYTES})
+                           "sram_w_bytes": counts["VLDW"] * lanes * wb / 8, "sram_a_bytes": counts["VMACS"] * ab / 8,
+                           "sram_o_bytes": counts["VST"] * lanes * PSUM_BYTES})
             inp = _post(Y, layer, net, ab)
     n = len(inp)
-    tot = {k: sum(L[k] for L in layers) for k in ("cycles", "macs", "sram_bytes")}
+    tot = {k: sum(L[k] for L in layers) for k in ("cycles", "macs", "sram_w_bytes", "sram_a_bytes", "sram_o_bytes")}
+    tot["sram_bytes"] = tot["sram_w_bytes"] + tot["sram_a_bytes"] + tot["sram_o_bytes"]
+    # As for every architecture here: the network's input comes from DRAM and its output goes back (int32 scores).
+    tot["dram_bytes"] = layers[0]["M"] * layers[0]["K"] * ab / 8 + layers[-1]["M"] * layers[-1]["N"] * PSUM_BYTES
     tot.update(utilization=tot["macs"] / (lanes * tot["cycles"]), cycles_per_inference=tot["cycles"] / n,
                instructions=sum(sum(L["instructions"].values()) for L in layers))
-    res = {"config": {**c, "lanes": lanes}, "workload": wl["name"], "batch": n, "layers": layers, "total": tot,
+    mems = {"weights": memlib.memory(c["weight_kb"] * 1024, lanes * wb, c["mem_source"]),
+            "activations": memlib.memory(c["act_kb"] * 1024, max(8, ab), c["mem_source"]),
+            "partial sums": memlib.memory(c["out_kb"] * 1024, lanes * PSUM_BYTES * 8, c["mem_source"])}
+    res = {"config": c, "workload": wl["name"], "batch": n, "layers": layers, "total": tot,
+           "memories": _mem_summary(mems), "area_mm2": {"memories": sum(m["area_um2"] for m in mems.values()) * 1e-6},
            "rtl": {"ran": use_rtl, "results_checked": checked, "mismatches": bad_all,
                    "matches_integer_model": sum(p == q for p, q in zip(inp, wl["int_pred"])) / n},
            "accuracy": sum(p == y for p, y in zip(inp, wl["labels"])) / n,
-           "scope": "Instruction and data memories are outside the core (their traffic is counted, its energy assumed); "
+           "scope": "Data memories are outside the core (their traffic is counted and charged at their memory's energy); "
                     "the program is compiled by Blocky with register reuse (weights held for several rows)."}
     tile = tile_cached("vcore", "simd", c["format"])
     if tile:
-        e_idle = tile["pj_per_pe_cycle_idle"]  # unused here: the core never idles in this program
-        per = [(lanes * tot["cycles"] * e + tot["sram_bytes"] * SRAM_PJ_PER_BYTE) / n * 1e-12 for e in tile["pj_per_pe_cycle_active"]["values"]]
+        mem_pj = (tot["sram_w_bytes"] * mems["weights"]["pj_per_byte"] + tot["sram_a_bytes"] * mems["activations"]["pj_per_byte"]
+                  + tot["sram_o_bytes"] * mems["partial sums"]["pj_per_byte"])
+        dram_pj = tot["dram_bytes"] * DRAM_PJ_PER_BYTE
+        per = [(lanes * tot["cycles"] * e + mem_pj + dram_pj) / n * 1e-12 for e in tile["pj_per_pe_cycle_active"]["values"]]
         core = lanes * tot["cycles"] * tile["pj_per_pe_cycle_active"]["mean"]
-        res["energy"] = {"per_inference_j": studies.summarize(per), "idle_pj_per_lane_cycle": e_idle,
-                         "breakdown_j": {"core (measured tile)": core / n * 1e-12, "memories (assumed)": tot["sram_bytes"] * SRAM_PJ_PER_BYTE / n * 1e-12},
-                         "per_mac_j": core / tot["macs"] * 1e-12, "tile": tile["key"], "assumed": ASSUMED}
-        res["seconds_per_inference"] = tot["cycles_per_inference"] / tile["fmax_hz"]
+        res["energy"] = {"per_inference_j": studies.summarize(per),
+                         "breakdown_j": {"core (measured tile)": core / n * 1e-12, f"memories ({c['mem_source']})": mem_pj / n * 1e-12,
+                                         "DRAM (textbook)": dram_pj / n * 1e-12},
+                         "per_mac_j": core / tot["macs"] * 1e-12, "tile": tile["key"], "assumed": assumed(c["mem_source"])}
+        res["seconds_per_inference"] = tot["cycles_per_inference"] / _clock(tile, mems)
+        res["area_mm2"]["core (measured tile)"] = lanes * tile["area_per_pe_um2"] * 1e-6
+    res["area_mm2"]["total"] = sum(res["area_mm2"].values())
+    return res
+
+
+# ---------- Near-memory compute: banks of SRAM, lanes beside each ----------
+
+def nmc_shape(c: dict) -> dict:
+    """A bank's word and lanes: `bank_macros` macros side by side give the word; each word holds `wpw` weights, each
+    used for `reuse` rows of inputs, so a bank does wpw × reuse multiply-adds per cycle from one memory read."""
+    macro = memlib.choose_macro(32) if c["mem_source"] == "openram" else None
+    mw = macro["width_bits"] if macro else 32
+    word = c["bank_macros"] * mw
+    wpw = word // c["wbits"]
+    return {"word_bits": word, "wpw": wpw, "lanes": wpw * c["reuse"], "macro": macro["name"] if macro else None,
+            "macro_words": macro["words"] if macro else None, "psum_bits": c["wbits"] + c["abits"] + 12}
+
+
+def _nmc_layout(layers: list[dict], c: dict, sh: dict) -> tuple[list[int], int]:
+    """Where each layer's weights start in every bank (word addresses), and the words a bank needs in all."""
+    B, wpw = c["banks"], sh["wpw"]
+    base, at = [], 0
+    for L in layers:
+        K, N = len(L["W"]), len(L["W"][0])
+        base.append(at)
+        at += K * math.ceil(math.ceil(N / B) / wpw)
+    return base, at
+
+
+def nmc_memories(c: dict, words: int) -> dict:
+    sh = nmc_shape(c)
+    bank = memlib.memory(max(1, words) * sh["word_bits"] / 8, sh["word_bits"], c["mem_source"])
+    act = memlib.memory(c["act_kb"] * 1024, max(8, c["reuse"] * c["abits"]), c["mem_source"])
+    return {"bank": bank, "activations": act}
+
+
+def verilog_nmc_core(c: dict) -> tuple[str, int]:
+    """The logic beside one bank (module `nmcore`): w_in is the word the bank's memory delivers (read the cycle before),
+    x_in the `reuse` broadcast inputs; ctl[1] = a product this cycle, ctl[0] = the first one of a sum."""
+    sh = nmc_shape(c)
+    wpw, U, WB, AB, PW = sh["wpw"], c["reuse"], c["wbits"], c["abits"], sh["psum_bits"]
+    v = [f"// Near-memory lanes: {wpw} weights per word x {U} inputs = {wpw * U} multiply-adds per cycle, {c['format']}. Generated by Blocky.",
+         f"module nmcore(input clk, input rst, input [{sh['word_bits'] - 1}:0] w_in, input [{U * AB - 1}:0] x_in, input [1:0] ctl,",
+         f"              output [{wpw * U * PW - 1}:0] acc_out);",
+         f"  reg [{U * AB - 1}:0] x_q; reg [1:0] c_q;",
+         *[f"  reg signed [{PW - 1}:0] acc_{u}_{j};" for u in range(U) for j in range(wpw)],
+         "  always @(posedge clk) begin",
+         "    if (rst) begin x_q <= 0; c_q <= 0; end else begin x_q <= x_in; c_q <= ctl; end",
+         "  end",
+         "  always @(posedge clk) begin",
+         "    if (rst) begin"]
+    v += [f"      acc_{u}_{j} <= 0;" for u in range(U) for j in range(wpw)]
+    v += ["    end else if (c_q[1]) begin"]
+    for u in range(U):
+        for j in range(wpw):
+            prod = f"$signed({{1'b0, x_q[{u * AB + AB - 1}:{u * AB}]}}) * $signed(w_in[{j * WB + WB - 1}:{j * WB}])"
+            v.append(f"      acc_{u}_{j} <= (c_q[0] ? {PW}'sd0 : acc_{u}_{j}) + {prod};")
+    v += ["    end", "  end",
+          f"  assign acc_out = {{{', '.join(f'acc_{u}_{j}' for u in reversed(range(U)) for j in reversed(range(wpw)))}}};",
+          "endmodule", ""]
+    return "\n".join(v), PW
+
+
+def _nmc_memory_verilog(c: dict, sh: dict, depth: int) -> list[str]:
+    """One bank's memory (module `nmmem`): one write port for loading weights, one read port with a cycle of latency.
+    OpenRAM: the process kit's macros (their own Verilog models), side by side for the word and stacked for the depth;
+    other sources: a behavioural memory with the same timing."""
+    W = sh["word_bits"]
+    if c["mem_source"] == "openram" and sh["macro"]:
+        mw, mwords = memlib.macros()[sh["macro"]]["width_bits"], sh["macro_words"]
+        par, stk = c["bank_macros"], max(1, math.ceil(depth / mwords))
+        aw = max(1, math.ceil(math.log2(stk * mwords)))
+        lo = int(math.log2(mwords))
+        v = [f"module nmmem(input clk, input we, input [{aw - 1}:0] waddr, input [{W - 1}:0] wdata, input [{aw - 1}:0] raddr,",
+             f"             output [{W - 1}:0] rdata);"]
+        hi = f"raddr[{aw - 1}:{lo}]" if aw > lo else "1'b0"
+        whi = f"waddr[{aw - 1}:{lo}]" if aw > lo else "1'b0"
+        v.append("  reg [7:0] sel_q;  // which stacked macro answered: the read comes a cycle later")
+        v.append(f"  always @(posedge clk) sel_q <= {hi};")
+        for s in range(stk):
+            v.append(f"  wire [{W - 1}:0] d{s};")
+            for p in range(par):
+                v.append(f"  {sh['macro']} #(.VERBOSE(0)) m_{s}_{p}(.clk0(clk), .csb0(!(we && {whi} == {s})), .web0(1'b0), .wmask0(4'hf), "
+                         f".addr0(waddr[{lo - 1}:0]), .din0(wdata[{p * mw + mw - 1}:{p * mw}]), .dout0(), "
+                         f".clk1(clk), .csb1(!({hi} == {s})), .addr1(raddr[{lo - 1}:0]), .dout1(d{s}[{p * mw + mw - 1}:{p * mw}]));")
+        v.append("  assign rdata = " + " : ".join(f"(sel_q == {s}) ? d{s}" for s in range(stk)) + f" : {W}'d0;")
+        v += ["endmodule", ""]
+        return v, aw
+    aw = max(1, math.ceil(math.log2(max(2, depth))))
+    return ([f"module nmmem(input clk, input we, input [{aw - 1}:0] waddr, input [{W - 1}:0] wdata, input [{aw - 1}:0] raddr,",
+             f"             output reg [{W - 1}:0] rdata);",
+             f"  reg [{W - 1}:0] mem [0:{(1 << aw) - 1}];",
+             "  always @(posedge clk) begin if (we) mem[waddr] <= wdata; rdata <= mem[raddr]; end",
+             "endmodule", ""], aw)
+
+
+def verilog_nmc(c: dict, depth: int) -> tuple[str, int, int]:
+    """The whole near-memory chip (module `nmc`): `banks` banks, each its memory and its lanes; one shared read address
+    and broadcast inputs; weights loaded through a write port, a bank at a time."""
+    sh = nmc_shape(c)
+    core, PW = verilog_nmc_core(c)
+    mem, aw = _nmc_memory_verilog(c, sh, depth)
+    B, L, W, U, AB = c["banks"], sh["lanes"], sh["word_bits"], c["reuse"], c["abits"]
+    bw = max(1, math.ceil(math.log2(max(2, B))))
+    v = [core, *mem,
+         f"module nmc(input clk, input rst, input we, input [{bw - 1}:0] wbank, input [{aw - 1}:0] waddr, input [{W - 1}:0] wdata,",
+         f"           input [{aw - 1}:0] raddr, input [{U * AB - 1}:0] x_in, input [1:0] ctl, output [{B * L * PW - 1}:0] acc_out);"]
+    for b in range(B):
+        v += [f"  wire [{W - 1}:0] w_{b};",
+              f"  nmmem mem_{b}(.clk(clk), .we(we && wbank == {b}), .waddr(waddr), .wdata(wdata), .raddr(raddr), .rdata(w_{b}));",
+              f"  nmcore core_{b}(.clk(clk), .rst(rst), .w_in(w_{b}), .x_in(x_in), .ctl(ctl), .acc_out(acc_out[{(b + 1) * L * PW - 1}:{b * L * PW}]));"]
+    v += ["endmodule", ""]
+    return "\n".join(v), PW, aw
+
+
+def nmc_plan(M: int, K: int, N: int, c: dict) -> dict:
+    """Cycles and traffic of one layer: for every group of `reuse` input rows and every group of `wpw` columns in a
+    bank, K cycles (one word read per bank per cycle), all banks at once."""
+    sh = nmc_shape(c)
+    B, wpw, U = c["banks"], sh["wpw"], c["reuse"]
+    cpb = math.ceil(N / B)
+    groups = math.ceil(cpb / wpw)
+    passes = math.ceil(M / U)
+    cycles = passes * groups * K + 1
+    active_banks = min(B, math.ceil(N / max(1, cpb)))
+    return {"M": M, "K": K, "N": N, "macs": M * K * N, "cycles": cycles, "compute_cycles": cycles, "stall_cycles": 0,
+            "fill_cycles": 0, "utilization": M * K * N / (B * sh["lanes"] * cycles),
+            "bank_reads": passes * groups * K * active_banks, "act_bytes": passes * groups * K * U * c["abits"] / 8,
+            "out_bytes": M * N * c["abits"] / 8, "groups": groups, "passes": passes}
+
+
+def nmc_stream(X, W, c: dict, base: int) -> tuple[list[int], list[tuple]]:
+    """The read schedule of one layer as input words {ctl, x_in, raddr} per cycle (write ports idle), and where each
+    result appears: (cycle, m, n, value, lane)."""
+    sh = nmc_shape(c)
+    B, wpw, U, AB, L = c["banks"], sh["wpw"], c["reuse"], c["abits"], sh["lanes"]
+    M, K, N = len(X), len(W), len(W[0])
+    cpb, groups = math.ceil(N / B), math.ceil(math.ceil(N / B) / wpw)
+    lines, samples = [], []
+    for m0 in range(0, M, U):
+        for g in range(groups):
+            for k in range(K):
+                x = [X[m0 + u][k] if m0 + u < M else 0 for u in range(U)]
+                lines.append({"raddr": base + g * K + k, "x": _pack(x, AB), "ctl": 2 | (1 if k == 0 else 0)})
+            at = len(lines)  # the last product lands in the sums on the next edge
+            for b in range(B):
+                for u in range(U):
+                    for j in range(wpw):
+                        n, m = b * cpb + g * wpw + j, m0 + u
+                        if m < M and n < N and g * wpw + j < cpb:
+                            samples.append((at, m, n, sum(X[m][kk] * W[kk][n] for kk in range(K)), b * L + u * wpw + j))
+    lines.append({"raddr": 0, "x": 0, "ctl": 0})
+    return lines, samples
+
+
+def _nmc_words(layers: list[dict], c: dict, sh: dict, base: list[int]) -> list[tuple[int, int, int]]:
+    """Every weight word to load: (bank, address, word)."""
+    B, wpw = c["banks"], sh["wpw"]
+    out = []
+    for L, b0 in zip(layers, base):
+        W = L["W"]
+        K, N = len(W), len(W[0])
+        cpb = math.ceil(N / B)
+        for b in range(B):
+            for g in range(math.ceil(cpb / wpw)):
+                for k in range(K):
+                    vals = []
+                    for j in range(wpw):
+                        n = b * cpb + g * wpw + j
+                        vals.append(W[k][n] if n < N and g * wpw + j < cpb else 0)
+                    out.append((b, b0 + g * K + k, _pack(vals, c["wbits"])))
+    return out
+
+
+def run_nmc(body: dict, progress=lambda s: None) -> dict:
+    """The network on the near-memory chip: weights loaded into the banks once, then every layer read from them, every
+    result checked; energy from the measured lanes tile and the memories' own numbers."""
+    c = config_of({**body, "arch": "nmc"})
+    sh = nmc_shape(c)
+    progress("training the network (cached after the first time)")
+    wl = workload(c)
+    net, inp = wl["net"], wl["X"]
+    base, words = _nmc_layout(wl["layers"], c, sh)
+    mems = nmc_memories(c, words)
+    use_rtl = bool(body.get("rtl", True)) and shutil.which("iverilog") is not None
+    layers, bad_all, checked = [], 0, 0
+    if use_rtl:
+        v, pw, aw = verilog_nmc(c, words)
+        if c["mem_source"] == "openram":
+            v += "\n" + Path(memlib.macros()[sh["macro"]]["verilog"]).read_text()
+        bw = max(1, math.ceil(math.log2(max(2, c["banks"]))))
+        ports = [("we", 1), ("wbank", bw), ("waddr", aw), ("wdata", sh["word_bits"]), ("raddr", aw),
+                 ("x_in", c["reuse"] * c["abits"]), ("ctl", 2)]
+        width = sum(w for _, w in ports)
+
+        def word(we=0, wbank=0, waddr=0, wdata=0, raddr=0, x=0, ctl=0):
+            vals, sh_ = [we, wbank, waddr, wdata, raddr, x, ctl], 0
+            out = 0
+            for (_, w), val in zip(ports, vals):
+                out |= (val & ((1 << w) - 1)) << sh_
+                sh_ += w
+            return out
+        preload = [word(we=1, wbank=b, waddr=a, wdata=d) for b, a, d in _nmc_words(wl["layers"], c, sh, base)]
+    with tempfile.TemporaryDirectory(prefix="blocky-nmc-") as d:
+        for li, layer in enumerate(wl["layers"]):
+            W = layer["W"]
+            M, K, N = len(inp), len(W), len(W[0])
+            p = nmc_plan(M, K, N, c)
+            Y = _matmul(inp, W)
+            exact = None
+            if use_rtl:
+                progress(f"running the {layer['name']} on the near-memory chip's RTL (weights read from its SRAM)")
+                lines, samples = nmc_stream(inp, W, c, base[li])
+                body_lines = [word(raddr=x["raddr"], x=x["x"], ctl=x["ctl"]) for x in lines]
+                pre = preload + [word()]  # every weight goes in once (the chip is loaded), then the layer runs
+                _compile(d, _tb("nmc", ports, ("acc_out", c["banks"] * sh["lanes"] * pw), width, len(pre) + len(body_lines), 10.0, False),
+                         v, gates=False)
+                rows = _play(d, pre + body_lines, width, c["banks"] * sh["lanes"], pw)[len(pre):]
+                bad, got = _check(rows, samples, lane_of=lambda s: s[4])
+                bad_all += bad
+                checked += len(samples)
+                Y2 = [[got.get((m, n), 0) for n in range(N)] for m in range(M)]
+                exact = Y2 == Y
+                Y = Y2
+            p.update(name=layer["name"], exact=exact)
+            layers.append(p)
+            inp = _post(Y, layer, net, c["abits"])
+    n = len(inp)
+    tot = {k: sum(L[k] for L in layers) for k in ("cycles", "compute_cycles", "macs", "bank_reads", "act_bytes", "out_bytes")}
+    # As for every architecture here: the network's input comes from DRAM and its output goes back (int32 scores).
+    dram = layers[0]["M"] * layers[0]["K"] * c["abits"] / 8 + layers[-1]["M"] * layers[-1]["N"] * PSUM_BYTES
+    tot.update(stall_cycles=0, fill_cycles=0, stall_share=0.0, cycles_per_inference=tot["cycles"] / n,
+               utilization=tot["macs"] / (c["banks"] * sh["lanes"] * tot["cycles"]), dram_bytes=dram,
+               sram_bytes=tot["bank_reads"] * sh["word_bits"] / 8 + tot["act_bytes"] + tot["out_bytes"])
+    res = {"config": c, "shape": sh, "workload": wl["name"], "batch": n, "layers": layers, "total": tot,
+           "rtl": {"ran": use_rtl, "results_checked": checked, "mismatches": bad_all,
+                   "matches_integer_model": sum(p == q for p, q in zip(inp, wl["int_pred"])) / n},
+           "accuracy": sum(p == y for p, y in zip(inp, wl["labels"])) / n,
+           "weights": {"words_per_bank": words, "bytes": words * sh["word_bits"] / 8 * c["banks"]},
+           "memories": _mem_summary(mems),
+           "area_mm2": {"bank memories": c["banks"] * mems["bank"]["area_um2"] * 1e-6, "activation memory": mems["activations"]["area_um2"] * 1e-6},
+           "scope": "Banks and lanes are RTL, run cycle by cycle" + (" with the process kit's SRAM macro models" if c["mem_source"] == "openram"
+                    else " (behavioural memories)") + "; weights are loaded once and never move. The read schedule is Blocky's; bias, "
+                    "ReLU and requantization between layers run outside."}
+    tile = tile_cached("nmc", "lanes", c["format"])
+    if tile:
+        f = _clock(tile, mems)
+        lane_pj = c["banks"] * sh["lanes"] * tot["cycles"]
+        mem_pj = (tot["bank_reads"] * mems["bank"]["access_pj"] + (tot["act_bytes"] + tot["out_bytes"]) * mems["activations"]["pj_per_byte"]
+                  + dram * DRAM_PJ_PER_BYTE)
+        per = [(lane_pj * e + mem_pj) / n * 1e-12 for e in tile["pj_per_pe_cycle_active"]["values"]]
+        core = lane_pj * tile["pj_per_pe_cycle_active"]["mean"]
+        res["energy"] = {"per_inference_j": studies.summarize(per),
+                         "breakdown_j": {"lanes (measured tile)": core / n * 1e-12,
+                                         f"bank SRAM reads ({c['mem_source']})": tot["bank_reads"] * mems["bank"]["access_pj"] / n * 1e-12,
+                                         f"activations ({c['mem_source']})": (tot["act_bytes"] + tot["out_bytes"]) * mems["activations"]["pj_per_byte"] / n * 1e-12,
+                                         "DRAM (textbook)": dram * DRAM_PJ_PER_BYTE / n * 1e-12},
+                         "per_mac_j": core / tot["macs"] * 1e-12, "tile": tile["key"], "assumed": assumed(c["mem_source"])}
+        res["seconds_per_inference"] = tot["cycles_per_inference"] / f
+        res["area_mm2"]["lanes (measured tile)"] = c["banks"] * sh["lanes"] * tile["area_per_pe_um2"] * 1e-6
+    res["area_mm2"]["total"] = sum(res["area_mm2"].values())
     return res
 
 
@@ -601,8 +975,8 @@ def build_tile(body: dict, progress=lambda s: None) -> dict:
     """One tile, really: synthesized onto sky130 cells, its gates run on several batches of real data (results checked),
     placed and routed with OpenROAD, and its power from each batch's switching and with the inputs idle."""
     kind = body.get("kind", "systolic")
-    if kind not in ("systolic", "vcore"):
-        raise ValueError("kind must be systolic or vcore")
+    if kind not in ("systolic", "vcore", "nmc"):
+        raise ValueError("kind must be systolic, vcore or nmc")
     if not layout.status()["ready"]:
         raise RuntimeError("Building a tile needs Yosys, OpenROAD and the sky130 cells: " + (layout.status()["install"] or ""))
     side = _int(body, "rows", 2, 8, 4)
@@ -618,6 +992,13 @@ def build_tile(body: dict, progress=lambda s: None) -> dict:
         v, pw = verilog_array(c)
         ports, width = _array_ports(c)
         top, out, units = "systolic", ("p_out", c["cols"] * pw), c["rows"] * c["cols"]
+    elif kind == "nmc":
+        c = {**c, "reuse": _int(body, "reuse", 1, 8, 2), "bank_macros": 1, "mem_source": "openram"}
+        sh = nmc_shape(c)
+        v, pw = verilog_nmc_core(c)
+        ports = [("w_in", sh["word_bits"]), ("x_in", c["reuse"] * ab), ("ctl", 2)]
+        width = sum(w for _, w in ports)
+        top, out, units = "nmcore", ("acc_out", sh["lanes"] * pw), sh["lanes"]
     else:
         v, pw = verilog_vcore(lanes, wb, ab)
         ports, width = _vcore_ports(lanes, wb, ab)
@@ -641,6 +1022,16 @@ def build_tile(body: dict, progress=lambda s: None) -> dict:
                 lines, samples = stream(Xw, W, take, 0, c)
                 macs = sum(st["macs"] for st in take)
                 streams.append((lines, samples, macs, lambda s, C=c["cols"]: s[2] % C))
+            elif kind == "nmc":
+                # One bank's lanes on real words: the words its memory would deliver (a cycle after each read).
+                c1 = {**c, "banks": 1}
+                ln, samples = nmc_stream(Xw[:8], [row[:sh["wpw"]] for row in W], c1, 0)
+                Wcut = [row[:sh["wpw"]] for row in W]
+                words = [_pack(Wcut[x["raddr"]], wb) if x["ctl"] & 2 else 0 for x in ln]
+                # The lanes use, on each cycle, the word read on the cycle before (the memory's latency).
+                lines = [(words[i - 1] if i else 0) | (x["x"] << sh["word_bits"]) | (x["ctl"] << (sh["word_bits"] + c["reuse"] * ab))
+                         for i, x in enumerate(ln)]
+                streams.append((lines, samples, sum(1 for x in ln if x["ctl"] & 2) * sh["lanes"], lambda s: s[4]))
             else:
                 lines, samples, counts = vcore_program(Xw[:8], W, lanes, wb, ab)
                 streams.append((lines, samples, counts["VMACS"] * lanes, lambda s: s[4]))
@@ -680,10 +1071,11 @@ def build_tile(body: dict, progress=lambda s: None) -> dict:
     active = [p * T / units * 1e12 for p in powers]
     per_mac = [p * T * cyc / s[2] * 1e12 for p, cyc, s in zip(powers, cycles, streams)]
     fmax = pnr.get("fmax_hz") or 1 / T
-    key = f"{kind}-{c['dataflow'] if kind == 'systolic' else 'simd'}-{c['format']}"
-    res = {"key": key, "kind": kind, "dataflow": c["dataflow"] if kind == "systolic" else "simd", "format": c["format"],
+    dfk = df_key(c) if kind == "systolic" else ("lanes" if kind == "nmc" else "simd")
+    key = f"{kind}-{dfk}-{c['format']}"
+    res = {"key": key, "kind": kind, "dataflow": dfk, "format": c["format"], "custom_pe": bool(c.get("pe_verilog")) if kind == "systolic" else None,
            "rows": c["rows"] if kind == "systolic" else None, "cols": c["cols"] if kind == "systolic" else None,
-           "lanes": lanes if kind == "vcore" else None, "units": units, "synthesis": syn, "period_ns": period, "fmax_hz": fmax,
+           "lanes": units if kind != "systolic" else None, "units": units, "synthesis": syn, "period_ns": period, "fmax_hz": fmax,
            "cell_area_um2": pnr.get("cell_area_um2"), "area_per_pe_um2": (pnr.get("cell_area_um2") or syn["area_um2"] or 0) / units,
            "power_w": {"batches": powers, "idle": idle_w, "breakdown": pnr.get("power_w")},
            "pj_per_pe_cycle_active": {**studies.summarize(active), "values": active}, "pj_per_pe_cycle_idle": idle_w * T / units * 1e12,
@@ -741,76 +1133,157 @@ def _matrix_cost(M: int, K: int, N: int, c: dict) -> dict:
 
 
 def scale(body: dict) -> dict:
-    """The measured tile, repeated into a full array with buffers and DRAM, running a large model token by token."""
-    df, fmt = body.get("dataflow", "ws"), body.get("format", "int8")
-    tile = tile_cached("systolic", df, fmt)
+    """A measured tile, repeated into a full chip with its memories, running a large model token by token.
+    arch "systolic" (an R x C array with SRAM buffers and DRAM), "nmc" (banks of SRAM with lanes beside each, the
+    weights living in the banks) or "vector" (cores of lanes reading weights from SRAM, or DRAM when they don't fit)."""
+    arch, fmt = body.get("arch", "systolic"), body.get("format", "int8")
+    src = body.get("mem_source", "openram")
+    if arch not in ARCHS:
+        raise ValueError(f"arch must be one of {', '.join(ARCHS)}")
+    if src not in memlib.SOURCES:
+        raise ValueError(f"mem_source must be one of {', '.join(memlib.SOURCES)}")
+    if fmt not in FORMATS:
+        raise ValueError(f"format must be one of {', '.join(FORMATS)}")
+    wb, ab = FORMATS[fmt]
+    if arch == "systolic":
+        df = body.get("dataflow", "ws")
+        tile = tile_cached("systolic", df_key({"dataflow": df, "pe_verilog": body.get("pe_verilog")}), fmt)
+        need = f"a {DATAFLOWS.get(df, df)} {fmt} systolic tile"
+    elif arch == "nmc":
+        tile, need = tile_cached("nmc", "lanes", fmt), f"a near-memory lanes tile ({fmt})"
+    else:
+        tile, need = tile_cached("vcore", "simd", fmt), f"a vector core tile ({fmt})"
     if not tile:
-        raise ValueError(f"Build a {DATAFLOWS.get(df, df)} {fmt} tile first: its measured area, speed and energy are what's scaled")
-    side = _int(body, "rows", 4, 1024, 128)
-    cols = _int(body, "cols", 4, 1024, side)
-    f = _flt(body, "clock_hz", 1e6, 5e9, tile["fmax_hz"])
-    sram_mb = _flt(body, "sram_mb", 0.01, 4096, 8.0)
-    dram_gbps = _flt(body, "dram_gbps", 1, 100000, 100.0)
+        raise ValueError(f"Build {need} first: its measured area, speed and energy are what's scaled")
     B = _int(body, "batch", 1, 4096, 1)
     T = _int(body, "context", 0, 1_000_000, 2048)
     model = archlab.resolve_model(body.get("model", "transformer"))
-    wb, ab = FORMATS[fmt]
     cnt = archlab.count(model, T)
     w_bytes = cnt["weights_on_chip"] * wb / 8
-    act_kb = out_kb = _flt(body, "buffer_kb", 1, 1e6, 1024.0)
-    weight_kb = max(1.0, sram_mb * 1e6 / 1024 - act_kb - out_kb)
-    resident = w_bytes <= weight_kb * 1024
-    c = {"rows": side, "cols": cols, "dataflow": df, "format": fmt, "wbits": wb, "abits": ab, "weight_kb": weight_kb,
-         "act_kb": act_kb, "out_kb": out_kb, "dram_bytes_per_cycle": dram_gbps * 1e9 / f, "weights_resident": resident}
-    acc = {"compute_cycles": 0.0, "stall_cycles": 0.0, "dram_bytes": 0.0, "sram_bytes": 0.0, "macs": 0.0}
-    for m in cnt["tiles"]:
-        e = m.get("experts_used") or 1
-        r = _matrix_cost(B, m["in"], m["out"], c)
-        for k in acc:
-            acc[k] += r[k] * e
-    # Attention and recurrent state: matrix-vector work on the cache, read from DRAM once per token, no reuse.
+    dram_gbps = _flt(body, "dram_gbps", 1, 100000, 100.0)
     kv_bytes = B * (cnt["kv_read"] + cnt["kv_write"] + cnt["state_read"] + cnt["state_write"])
-    kv_cycles = kv_bytes / c["dram_bytes_per_cycle"]
-    acc["dram_bytes"] += kv_bytes
-    pes = side * cols
-    cycles = acc["compute_cycles"] + acc["stall_cycles"] + kv_cycles
     e_act, e_idle = tile["pj_per_pe_cycle_active"]["mean"], tile["pj_per_pe_cycle_idle"]
-    array_pj = pes * (acc["compute_cycles"] * e_act + (acc["stall_cycles"] + kv_cycles) * e_idle)
-    sram_pj, dram_pj = acc["sram_bytes"] * SRAM_PJ_PER_BYTE, acc["dram_bytes"] * DRAM_PJ_PER_BYTE
-    per_tok_j = (array_pj + sram_pj + dram_pj) / B * 1e-12
+    macs = sum(B * m["in"] * m["out"] * (m.get("experts_used") or 1) for m in cnt["tiles"])
+
+    if arch == "systolic":
+        side = _int(body, "rows", 4, 1024, 128)
+        cols = _int(body, "cols", 4, 1024, side)
+        units = side * cols
+        sram_mb = _flt(body, "sram_mb", 0.01, 4096, 8.0)
+        act_kb = out_kb = _flt(body, "buffer_kb", 1, 1e6, 1024.0)
+        weight_kb = max(1.0, sram_mb * 1e6 / 1024 - act_kb - out_kb)
+        sram = memlib.memory(sram_mb * 1e6, cols * wb, src)
+        f = _flt(body, "clock_hz", 1e6, 5e9, min(tile["fmax_hz"], 1 / sram["min_period_s"]) if sram.get("min_period_s") else tile["fmax_hz"])
+        resident = w_bytes <= weight_kb * 1024
+        c = {"rows": side, "cols": cols, "dataflow": body.get("dataflow", "ws"), "format": fmt, "wbits": wb, "abits": ab,
+             "weight_kb": weight_kb, "act_kb": act_kb, "out_kb": out_kb, "dram_bytes_per_cycle": dram_gbps * 1e9 / f,
+             "weights_resident": resident}
+        acc = {"compute_cycles": 0.0, "stall_cycles": 0.0, "dram_bytes": 0.0, "sram_bytes": 0.0, "macs": 0.0}
+        for m in cnt["tiles"]:
+            r = _matrix_cost(B, m["in"], m["out"], c)
+            for k in acc:
+                acc[k] += r[k] * (m.get("experts_used") or 1)
+        kv_cycles = kv_bytes / c["dram_bytes_per_cycle"]
+        busy, waiting = acc["compute_cycles"], acc["stall_cycles"]
+        sram_pj = acc["sram_bytes"] * sram["pj_per_byte"]
+        dram_bytes = acc["dram_bytes"] + kv_bytes
+        mems_area = sram["area_um2"]
+        what = f"Systolic {side}×{cols} {fmt} ({DATAFLOWS[c['dataflow']]})"
+        times = {"array (filling, computing, draining)": busy, "waiting for weights and activations": waiting,
+                 "reading the KV cache / state": kv_cycles}
+        weights_where = "kept in on-chip SRAM" if resident else "streamed from DRAM every token (they don't fit on chip)"
+        mem_desc = {"SRAM": _mem_summary({"s": sram})["s"]}
+    elif arch == "nmc":
+        banks = _int(body, "banks", 1, 1_000_000, 1024)
+        c = {"banks": banks, "reuse": _int(body, "reuse", 1, 64, 2), "bank_macros": _int(body, "bank_macros", 1, 8, 1),
+             "wbits": wb, "abits": ab, "mem_source": src}
+        sh = nmc_shape(c)
+        units = banks * sh["lanes"]
+        bank = memlib.memory(math.ceil(w_bytes / banks), sh["word_bits"], src)
+        act = memlib.memory(_flt(body, "buffer_kb", 1, 1e6, 1024.0) * 1024, max(8, c["reuse"] * ab), src)
+        f = _flt(body, "clock_hz", 1e6, 5e9, min(tile["fmax_hz"], 1 / bank["min_period_s"]) if bank.get("min_period_s") else tile["fmax_hz"])
+        busy = reads = act_bytes = 0.0
+        for m in cnt["tiles"]:
+            p = nmc_plan(B, m["in"], m["out"], c)
+            e = m.get("experts_used") or 1
+            busy += p["cycles"] * e
+            reads += p["bank_reads"] * e
+            act_bytes += (p["act_bytes"] + p["out_bytes"]) * e
+        kv_cycles = kv_bytes / (dram_gbps * 1e9 / f)
+        waiting = 0.0
+        sram_pj = reads * bank["access_pj"] + act_bytes * act["pj_per_byte"]
+        dram_bytes = kv_bytes
+        mems_area = banks * bank["area_um2"] + act["area_um2"]
+        resident = True
+        what = f"Near-memory {banks} banks × {sh['lanes']} lanes {fmt}"
+        times = {"lanes computing (one read per bank per cycle)": busy, "reading the KV cache / state": kv_cycles}
+        weights_where = f"living in the banks: {bank.get('macros', 1)} × {bank.get('macro') or 'memory'} per bank, never moved"
+        mem_desc = {"bank": _mem_summary({"b": bank})["b"], "activations": _mem_summary({"a": act})["a"]}
+    else:
+        cores = _int(body, "cores", 1, 100_000, 64)
+        lanes = _int(body, "lanes", 1, 64, 16)
+        units = cores * lanes
+        sram_mb = _flt(body, "sram_mb", 0.01, 4096, 8.0)
+        sram = memlib.memory(sram_mb * 1e6, lanes * wb, src)
+        f = _flt(body, "clock_hz", 1e6, 5e9, min(tile["fmax_hz"], 1 / sram["min_period_s"]) if sram.get("min_period_s") else tile["fmax_hz"])
+        resident = w_bytes <= sram_mb * 1e6
+        busy = wbytes = 0.0
+        for m in cnt["tiles"]:  # each core takes a share of the columns; the compiler's instruction count, in closed form
+            K, N, e = m["in"], m["out"], m.get("experts_used") or 1
+            nt = math.ceil(math.ceil(N / lanes) / cores)
+            mb, nkb = math.ceil(B / NACC), math.ceil(K / NREG)
+            per = min(B, NACC)
+            busy += e * nt * mb * (per * 2 + nkb * NREG + per * K)
+            wbytes += e * K * N * wb / 8 * mb
+        dram_bytes = kv_bytes + (0 if resident else wbytes)
+        waiting = max(0.0, (0 if resident else wbytes) / (dram_gbps * 1e9 / f) - busy)
+        kv_cycles = kv_bytes / (dram_gbps * 1e9 / f)
+        sram_pj = wbytes * sram["pj_per_byte"]
+        mems_area = sram["area_um2"]
+        what = f"GPU-like: {cores} cores × {lanes} lanes {fmt}"
+        times = {"cores issuing instructions": busy, "waiting for weights from DRAM": waiting, "reading the KV cache / state": kv_cycles}
+        weights_where = "kept in on-chip SRAM, loaded into registers" if resident else "streamed from DRAM every token (they don't fit on chip)"
+        mem_desc = {"SRAM": _mem_summary({"s": sram})["s"]}
+
+    cycles = sum(times.values())
+    unit_pj = units * (busy * e_act + (cycles - busy) * e_idle)
+    dram_pj = dram_bytes * DRAM_PJ_PER_BYTE
+    per_tok_j = (unit_pj + sram_pj + dram_pj) / B * 1e-12
     tps = B * f / cycles
-    logic_mm2 = pes * tile["area_per_pe_um2"] * 1e-6
-    sram_mm2 = sram_mb * 1e6 * 8 * SRAM_UM2_PER_BIT * 1e-6
-    util = (acc["macs"] + 0.0) / (pes * cycles)
-    times = {"array (filling, computing, draining)": acc["compute_cycles"], "waiting for weights and activations": acc["stall_cycles"],
-             "reading the KV cache / state": kv_cycles}
-    per_mac = array_pj / max(1.0, acc["macs"]) * 1e-12
-    # The chip as the architecture level sees it: its compute from this tile, memories as set here.
-    design = {"name": f"Systolic {side}×{cols} {fmt} ({DATAFLOWS[df]}), sky130 tile",
-              "about": f"Scaled from a measured {tile['rows']}×{tile['cols']} tile at {f / 1e6:.0f} MHz.",
-              "memories": [archlab._mem("On-chip SRAM", sram_mb * 1e6, pes * f * (wb + ab) / 8, SRAM_PJ_PER_BYTE, on_chip=True, source="horowitz"),
+    logic_mm2 = units * tile["area_per_pe_um2"] * 1e-6
+    util = macs / (units * cycles)
+    per_mac = unit_pj / max(1.0, macs) * 1e-12
+    design = {"name": f"{what}, sky130 tile",
+              "about": f"Scaled from a measured {tile['key']} tile at {f / 1e6:.0f} MHz; memories: {memlib.SOURCES[src]}.",
+              "memories": [archlab._mem("On-chip SRAM", max(1.0, sum(m.get("capacity_bytes") or 0 for m in mem_desc.values())),
+                                        units * f * (wb + ab) / 8, next(iter(mem_desc.values()))["pj_per_byte"] or 1.0,
+                                        on_chip=True, source="measured" if src == "openram" else src),
                            archlab._mem("DRAM", 64e9, dram_gbps * 1e9, DRAM_PJ_PER_BYTE, source="horowitz")],
-              "compute": {"macs_per_s": pes * f * max(util, 1e-9), "pj_per_mac": per_mac * 1e12,
-                          "source": f"measured: sky130 {tile['rows']}×{tile['cols']} tile, energy per useful MAC at this utilization"},
+              "compute": {"macs_per_s": units * f * max(util, 1e-9), "pj_per_mac": per_mac * 1e12,
+                          "source": f"measured: sky130 {tile['key']} tile, energy per useful MAC at this utilization"},
               "weights": {"placement": "resident" if resident else "streamed", "memory": "On-chip SRAM" if resident else "DRAM"},
               "kv_memory": "DRAM", "state_memory": "DRAM", "act_memory": "On-chip SRAM"}
-    return {"array": {"rows": side, "cols": cols, "units": pes, "dataflow": df, "format": fmt}, "clock_hz": f, "batch": B, "context": T,
+    return {"arch": arch, "what": what, "array": {"units": units, "format": fmt, **({"rows": side, "cols": cols, "dataflow": c["dataflow"]} if arch == "systolic" else {})},
+            "clock_hz": f, "batch": B, "context": T,
             "model": {"name": model["name"], "weights": cnt["weights_on_chip"], "weight_bytes": w_bytes},
-            "weights_resident": resident, "tokens_per_s": tps, "energy_per_token_j": per_tok_j, "power_w": per_tok_j * tps,
+            "weights_resident": resident, "weights_where": weights_where,
+            "tokens_per_s": tps, "energy_per_token_j": per_tok_j, "power_w": per_tok_j * tps,
             "utilization": util, "time_share": {k: v / cycles for k, v in times.items()}, "bottleneck": max(times, key=times.get),
-            "energy_j": {"array (measured tile, scaled)": array_pj / B * 1e-12, "on-chip SRAM (assumed)": sram_pj / B * 1e-12,
-                         "DRAM (assumed)": dram_pj / B * 1e-12},
-            "area_mm2": {"array (measured tile, scaled)": logic_mm2, "SRAM (assumed density)": sram_mm2, "total": logic_mm2 + sram_mm2},
-            "peak_macs_per_s": pes * f, "pj_per_mac_at_this_utilization": per_mac * 1e12,
-            "tile": {"key": tile["key"], "rows": tile["rows"], "cols": tile["cols"], "fmax_hz": tile["fmax_hz"],
-                     "area_per_pe_um2": tile["area_per_pe_um2"], "pj_per_pe_cycle_active": e_act, "pj_per_pe_cycle_idle": e_idle},
+            "energy_j": {"compute units (measured tile, scaled)": unit_pj / B * 1e-12, f"on-chip SRAM ({src})": sram_pj / B * 1e-12,
+                         "DRAM (textbook)": dram_pj / B * 1e-12},
+            "area_mm2": {"compute units (measured tile, scaled)": logic_mm2, f"memories ({src})": mems_area * 1e-6,
+                         "total": logic_mm2 + mems_area * 1e-6},
+            "memories": mem_desc, "peak_macs_per_s": units * f, "pj_per_mac_at_this_utilization": per_mac * 1e12,
+            "tile": {"key": tile["key"], "rows": tile.get("rows"), "cols": tile.get("cols"), "lanes": tile.get("lanes"),
+                     "fmax_hz": tile["fmax_hz"], "area_per_pe_um2": tile["area_per_pe_um2"], "pj_per_pe_cycle_active": e_act,
+                     "pj_per_pe_cycle_idle": e_idle},
             "design": design,
             "scope": "sky130 (130 nm) throughout: modern processes are far denser and faster. Per-unit energy and area are the "
-                     "tile's, assumed the same in a large array (no wire or clock-tree growth). Weights in the chosen format. "
-                     "Attention and recurrent state are treated as DRAM traffic at full bandwidth. " + ASSUMED}
+                     "tile's, assumed the same in a large chip (no wire or clock-tree growth); memories built from the chosen "
+                     "source's blocks. Attention and recurrent state are treated as DRAM traffic at full bandwidth. " + assumed(src)}
 
 
-# ---------- The three designs on the same model ----------
+# ---------- Any designs on the same model ----------
 
 def _imprint_measured(fmt: str, progress) -> dict:
     """The digit reader imprinted into logic at this format: synthesized, placed and routed (global routing: the
@@ -840,55 +1313,96 @@ def _imprint_measured(fmt: str, progress) -> dict:
     return res
 
 
+MAX_DESIGNS = 6
+DEFAULT_DESIGNS = [
+    {"arch": "systolic", "rows": 8, "cols": 8, "dataflow": "ws", "weight_kb": 2, "act_kb": 2, "out_kb": 2},
+    {"arch": "vector", "lanes": 64, "weight_kb": 2, "act_kb": 2, "out_kb": 2},
+    {"arch": "nmc", "banks": 4, "reuse": 2},
+    {"arch": "imprint"},
+]
+
+
+def describe(d: dict) -> str:
+    """A design's name in a table."""
+    a = d.get("arch", "systolic")
+    if a == "imprint":
+        return "Imprinted into logic (weights are the wiring)"
+    src = d.get("mem_source", "openram")
+    if a == "systolic":
+        return (f"Systolic {d.get('rows', 8)}×{d.get('cols', d.get('rows', 8))} {DATAFLOWS.get(d.get('dataflow', 'ws'), '')}"
+                f"{' (own unit)' if d.get('pe_verilog') else ''}, {src} memory")
+    if a == "vector":
+        return f"GPU-like vector core, {d.get('lanes', 8)} lanes, {src} memory"
+    return f"Near-memory: {d.get('banks', 4)} banks, reuse {d.get('reuse', 2)}, {src} memory"
+
+
+def _ensure_tile(d: dict, fmt: str, progress) -> None:
+    a = d.get("arch", "systolic")
+    if a == "systolic":
+        c = config_of({**d, "format": fmt})
+        if not tile_cached("systolic", df_key(c), fmt):
+            progress(f"building a {DATAFLOWS[c['dataflow']]} systolic tile (once)")
+            build_tile({"kind": "systolic", "dataflow": c["dataflow"], "format": fmt, "rows": 4, "pe_verilog": c["pe_verilog"]}, progress)
+    elif a == "vector" and not tile_cached("vcore", "simd", fmt):
+        progress("building a vector core tile (once)")
+        build_tile({"kind": "vcore", "format": fmt, "lanes": 8}, progress)
+    elif a == "nmc" and not tile_cached("nmc", "lanes", fmt):
+        progress("building a near-memory lanes tile (once)")
+        build_tile({"kind": "nmc", "format": fmt, "reuse": 2}, progress)
+
+
 def compare(body: dict, progress=lambda s: None) -> dict:
-    """The digit reader on a systolic-array ASIC, on a GPU-like vector core and imprinted into logic: same network, same
-    test inputs, same process. Energy per inference with 95 % intervals over batches of inputs, Welch tests."""
+    """Any designs (`designs`: up to six, each an architecture with its settings and memory source, or "imprint") on the
+    same trained network, test inputs and process. Energy per inference with 95 % intervals over batches of inputs,
+    Welch tests between every pair; area with each design's memories."""
     fmt = body.get("format", "int4")
-    side = _int(body, "rows", 2, 32, 8)
-    lanes = _int(body, "lanes", 2, 64, side * side)
-    base = {"format": fmt, "workload": "digits", "batch": _int(body, "batch", 8, 360, 120), "dataflow": body.get("dataflow", "ws"),
-            "rows": side, "cols": side, "weight_kb": 4, "act_kb": 4, "out_kb": 4, "dram_bytes_per_cycle": 8}
-    for kind, df in (("systolic", base["dataflow"]), ("vcore", "simd")):
-        if not tile_cached(kind, df, fmt):
-            progress(f"building a {'systolic array' if kind == 'systolic' else 'vector core'} tile (once)")
-            build_tile({"kind": kind, "dataflow": base["dataflow"], "format": fmt, "rows": 4, "lanes": 8}, progress)
-    progress("running the network on the systolic array (RTL)")
-    a = run(base, progress)
-    progress("running the network on the vector core (RTL)")
-    v = run_vcore({**base, "lanes": lanes}, progress)
-    imp = _imprint_measured(fmt, progress)
-    at, vt = tile_cached("systolic", base["dataflow"], fmt), tile_cached("vcore", "simd", fmt)
-    buf_mm2 = (base["weight_kb"] + base["act_kb"] + base["out_kb"]) * 1024 * 8 * SRAM_UM2_PER_BIT * 1e-6
-    rows = [
-        {"design": f"Systolic array {side}×{side} ({DATAFLOWS[base['dataflow']]})", "units": side * side,
-         "energy_per_inference_j": a["energy"]["per_inference_j"], "energy_breakdown_j": a["energy"]["breakdown_j"],
-         "inferences_per_s": 1 / a["seconds_per_inference"],
-         "utilization": a["total"]["utilization"], "accuracy": a["accuracy"], "checked": a["rtl"],
-         "area_mm2": {"logic": side * side * at["area_per_pe_um2"] * 1e-6, "buffers (assumed)": buf_mm2}},
-        {"design": f"GPU-like vector core, {lanes} lanes", "units": lanes,
-         "energy_per_inference_j": v["energy"]["per_inference_j"], "energy_breakdown_j": v["energy"]["breakdown_j"],
-         "inferences_per_s": 1 / v["seconds_per_inference"],
-         "utilization": v["total"]["utilization"], "accuracy": v["accuracy"], "checked": v["rtl"],
-         "area_mm2": {"logic": lanes * vt["area_per_pe_um2"] * 1e-6, "memories (assumed)": buf_mm2}},
-        {"design": "Imprinted into logic (weights are the wiring)", "units": None,
-         "energy_per_inference_j": studies.summarize(imp["energy_per_inference_j"]),
-         "energy_breakdown_j": {"logic (measured)": sum(imp["energy_per_inference_j"]) / len(imp["energy_per_inference_j"])},
-         "inferences_per_s": imp["fmax_hz"],
-         "utilization": None, "accuracy": imp["int_accuracy"], "checked": None,
-         "area_mm2": {"logic": (imp["cell_area_um2"] or 0) * 1e-6}},
-    ]
-    for r in rows:
-        r["area_mm2"]["total"] = sum(r["area_mm2"].values())
+    if fmt not in FORMATS:
+        raise ValueError(f"format must be one of {', '.join(FORMATS)}")
+    designs = body.get("designs") or DEFAULT_DESIGNS
+    if not isinstance(designs, list) or not 1 <= len(designs) <= MAX_DESIGNS:
+        raise ValueError(f"designs must list 1 to {MAX_DESIGNS} designs")
+    batch = _int(body, "batch", 8, 360, 120)
+    for d in designs:  # all settings checked before anything slow starts
+        if d.get("arch") != "imprint":
+            config_of({**d, "format": fmt, "workload": "digits", "batch": batch})
+    rows, runs = [], {}
+    for i, d in enumerate(designs):
+        name = describe(d)
+        if d.get("arch") == "imprint":
+            imp = _imprint_measured(fmt, progress)
+            # Like the others, its input comes from DRAM (64 pixels); it writes back only the digit (its argmax is built in).
+            dram_j = (64 * FORMATS[fmt][1] / 8 + 1) * DRAM_PJ_PER_BYTE * 1e-12
+            rows.append({"design": name, "arch": "imprint", "units": None,
+                         "energy_per_inference_j": studies.summarize([e + dram_j for e in imp["energy_per_inference_j"]]),
+                         "energy_breakdown_j": {"logic (measured)": sum(imp["energy_per_inference_j"]) / len(imp["energy_per_inference_j"]),
+                                                "DRAM (textbook)": dram_j},
+                         "inferences_per_s": imp["fmax_hz"], "utilization": None, "accuracy": imp["int_accuracy"], "checked": None,
+                         "area_mm2": {"logic": (imp["cell_area_um2"] or 0) * 1e-6, "total": (imp["cell_area_um2"] or 0) * 1e-6}})
+            continue
+        _ensure_tile(d, fmt, progress)
+        progress(f"running the network on design {i + 1}: {name} (RTL, every result checked)")
+        r = run({**d, "format": fmt, "workload": "digits", "batch": batch}, progress)
+        if "energy" not in r:
+            raise RuntimeError(f"No measured tile for {name}")
+        units = {"systolic": r["config"]["rows"] * r["config"]["cols"], "vector": r["config"]["lanes"]}.get(
+            d.get("arch", "systolic"), r["config"]["banks"] * (r.get("shape") or {}).get("lanes", 0))
+        rows.append({"design": name, "arch": d.get("arch", "systolic"), "units": units,
+                     "energy_per_inference_j": r["energy"]["per_inference_j"], "energy_breakdown_j": r["energy"]["breakdown_j"],
+                     "inferences_per_s": 1 / r["seconds_per_inference"], "utilization": r["total"]["utilization"],
+                     "accuracy": r["accuracy"], "checked": r["rtl"], "area_mm2": r["area_mm2"], "memories": r.get("memories")})
+        runs[name] = {k: r.get(k) for k in ("total", "layers", "rtl")}
     tests = []
-    for i in range(3):
-        for j in range(i + 1, 3):
+    for i in range(len(rows)):
+        for j in range(i + 1, len(rows)):
             w = studies.welch(rows[i]["energy_per_inference_j"], rows[j]["energy_per_inference_j"])
             tests.append({"a": rows[i]["design"], "b": rows[j]["design"], **(w or {})})
-    return {"format": fmt, "workload": WORKLOADS["digits"], "designs": rows, "welch_energy": tests,
-            "runs": {"systolic": {k: a[k] for k in ("total", "layers", "rtl")}, "vcore": {k: v[k] for k in ("total", "layers", "rtl")}},
-            "scope": "Same trained network, same sky130 cells, same test inputs. Energy intervals come from five batches of real "
-                     "inputs (each its own switching and power on the same layout). The imprinted chip is laid out with global "
-                     "routing only (it's large); the tiles are scaled per unit. " + ASSUMED}
+    srcs = sorted({d.get("mem_source", "openram") for d in designs if d.get("arch") != "imprint"})
+    return {"format": fmt, "workload": WORKLOADS["digits"], "designs": rows, "welch_energy": tests, "runs": runs,
+            "scope": "Same trained network, same sky130 cells, same test inputs, same rule: weights and in-between activations stay "
+                     "on chip when they fit, the network's input comes from DRAM and its output goes back (scores; the imprinted chip "
+                     "writes only the digit). Energy intervals come from five batches of real inputs (each its own switching and "
+                     "power on the same layout); tiles are scaled per unit; the imprinted chip is laid out with global routing only "
+                     "(it's large). " + " ".join(assumed(s) for s in srcs)}
 
 
 # ---------- Jobs ----------

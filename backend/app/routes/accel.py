@@ -17,17 +17,35 @@ def accel_tiles():
 @router.get("/api/accel/tiles/{key}")
 def accel_tile(key: str):
     parts = key.split("-")
-    t = accel.tile_cached(*parts) if len(parts) == 3 else None
+    t = accel.tile_cached(*parts) if len(parts) == 3 and all(p.replace("_", "").isalnum() for p in parts) else None
     if not t:
         raise HTTPException(404, "No such tile built")
     return t
 
 
+@router.get("/api/accel/memories")
+def accel_memories():
+    """The memories chips can be built from: the process kit's SRAM macros (area, timing, leakage, energy per access),
+    Blocky's transistor-level SRAM column (a cross-check) and the textbook values, with their sources."""
+    from .. import memlib
+    return memlib.catalog()
+
+
+@router.post("/api/accel/unit-template")
+def accel_unit_template(body: dict):
+    """Blocky's own systolic unit (module pe) for a dataflow and format: the starting point for a unit of your own."""
+    try:
+        return {"verilog": accel.pe_template(accel.config_of(body))}
+    except ValueError as e:
+        _bad(e)
+
+
 @router.post("/api/accel/run")
 def accel_run(body: dict):
-    """Runs a model on an accelerator in the background. Settings: rows, cols, dataflow (ws or os), format (int4 or
-    int8), weight_kb, act_kb, out_kb, dram_bytes_per_cycle, workload (digits or lm), batch; rtl (default true: the
-    generated Verilog runs every cycle and every result is checked). Follow it with GET /api/accel/jobs/{id}."""
+    """Runs a model on a chip in the background. arch: systolic (rows, cols, dataflow ws or os, weight_kb, act_kb,
+    out_kb, dram_bytes_per_cycle, pe_verilog: your own unit), vector (lanes) or nmc (banks, reuse, bank_macros);
+    format (int4 or int8), mem_source (openram, transistor or textbook), workload (digits or lm), batch; rtl (default
+    true: the generated Verilog runs every cycle and every result is checked). Follow it with GET /api/accel/jobs/{id}."""
     try:
         accel.config_of(body)
         return {"id": accel.start("run", body)}
@@ -47,8 +65,9 @@ def accel_vcore(body: dict):
 
 @router.post("/api/accel/tile")
 def accel_tile_build(body: dict):
-    """Builds a tile for real in the background: kind systolic (rows, cols up to 8, dataflow, format) or vcore (lanes,
-    format); synthesis, gate-level runs on real data, OpenROAD, power per input batch. detailed: detailed routing."""
+    """Builds a tile for real in the background: kind systolic (rows, cols up to 8, dataflow, format, pe_verilog), vcore
+    (lanes, format) or nmc (the lanes beside one bank: reuse, format); synthesis, gate-level runs on real data,
+    OpenROAD, power per input batch. detailed: detailed routing."""
     try:
         return {"id": accel.start("tile", body)}
     except ValueError as e:
@@ -57,8 +76,9 @@ def accel_tile_build(body: dict):
 
 @router.post("/api/accel/scale")
 def accel_scale(body: dict):
-    """The measured tile scaled to a full chip running a model: rows, cols, dataflow, format, clock_hz, sram_mb,
-    buffer_kb, dram_gbps, model (an architecture-level preset), batch, context."""
+    """A measured tile scaled to a full chip running a model: arch systolic (rows, cols, dataflow, sram_mb, buffer_kb),
+    nmc (banks, reuse, bank_macros, buffer_kb) or vector (cores, lanes, sram_mb); format, mem_source, clock_hz,
+    dram_gbps, model (an architecture-level preset), batch, context."""
     try:
         return accel.scale(body)
     except ValueError as e:
@@ -67,8 +87,9 @@ def accel_scale(body: dict):
 
 @router.post("/api/accel/compare")
 def accel_compare(body: dict):
-    """Systolic array vs GPU-like vector core vs imprinted logic on the digit reader, in the background (format,
-    rows, lanes, batch). Builds any tile it needs first."""
+    """Designs side by side on the digit reader, in the background: designs (up to six, each {arch, its settings,
+    mem_source} or {arch: imprint}; default: systolic, vector core, near-memory, imprinted), format, batch. Builds any
+    tile it needs first."""
     try:
         return {"id": accel.start("compare", body)}
     except ValueError as e:

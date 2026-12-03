@@ -1,10 +1,12 @@
 /**
- * The AI accelerator ASIC: design a systolic array (or a GPU-like vector core) from a few settings, run a real model
- * through its generated Verilog cycle by cycle, build one tile for real (OpenROAD), scale the measured tile to a full
- * chip running a large model, and compare it with a vector core and an imprinted network. Backend: backend/app/accel.py.
+ * AI chips from parts: a systolic array (with your own unit if you like), a GPU-like vector core, or near-memory
+ * compute (banks of sky130 SRAM macros with lanes beside each), with memories from the process kit, Blocky's
+ * transistor simulation or textbook values. Each runs a real model through its generated Verilog cycle by cycle (every
+ * result checked); tiles are built for real (OpenROAD); a measured tile scales to a full chip on a large model; any
+ * designs compare side by side. Backend: backend/app/accel.py, memlib.py.
  */
 import { useContext, useEffect, useState } from "react";
-import { Check, Cpu, Loader2, Play } from "lucide-react";
+import { Check, Cpu, Loader2, Play, Plus, Trash2 } from "lucide-react";
 import { api, ArchPresets } from "./api";
 import { si } from "./ArchLevel";
 import { LayoutCanvas, Layout } from "./LayoutLevel";
@@ -12,18 +14,20 @@ import { ProjectDesign, SaveToProject } from "./projectsave";
 
 type Stat = { mean: number | null; sd: number | null; n: number; ci95: number | null };
 type Job<T> = { id: number; status: string; step: string; result: T | null; error: string | null; seconds?: number };
-type Layer = { name: string; M: number; K: number; N: number; macs: number; cycles: number; utilization: number; stall_cycles?: number; exact: boolean | null; tiles?: number };
+type Arch = "systolic" | "vector" | "nmc";
+type Mem = { source: string; macro?: string | null; macros?: number | null; capacity_bytes: number; width_bits: number; pj_per_byte: number; area_um2: number; leakage_w?: number | null; min_period_s?: number | null };
+type Layer = { name: string; M: number; K: number; N: number; macs: number; cycles: number; utilization: number; stall_cycles?: number; exact: boolean | null };
 type RunResult = {
-  config: Record<string, number | string>; workload: string; batch: number; layers: Layer[];
-  total: { cycles: number; utilization: number; stall_share?: number; cycles_per_inference: number; dram_bytes?: number; sram_bytes: number; macs: number; instructions?: number };
+  config: Record<string, number | string | null>; workload: string; batch: number; layers: Layer[]; shape?: { lanes: number; wpw: number; word_bits: number; macro: string | null };
+  total: { cycles: number; utilization: number; stall_share?: number; cycles_per_inference: number; dram_bytes?: number; sram_bytes: number; macs: number };
   timeline?: { layer: number; stall: number; compute: number }[];
   rtl: { ran: boolean; results_checked: number; mismatches: number; matches_integer_model: number };
-  accuracy: number; int_accuracy?: number; float_accuracy?: number; verilog?: string | null; scope: string;
+  accuracy: number; verilog?: string | null; scope: string; memories?: Record<string, Mem>; area_mm2?: Record<string, number>;
   energy?: { per_inference_j: Stat; breakdown_j: Record<string, number>; per_mac_j: number; tile: string; assumed: string };
   seconds_per_inference?: number;
 };
 type Tile = {
-  key: string; kind: string; dataflow: string; format: string; rows: number | null; cols: number | null; lanes: number | null; units: number;
+  key: string; kind: string; dataflow: string; format: string; rows: number | null; cols: number | null; lanes: number | null; units: number; custom_pe?: boolean | null;
   fmax_hz: number; period_ns: number; cell_area_um2: number | null; area_per_pe_um2: number; synthesis: { cells: number };
   power_w: { batches: number[]; idle: number }; pj_per_pe_cycle_active: Stat; pj_per_pe_cycle_idle: number; pj_per_mac: Stat;
   check: { results_checked: number; mismatches: number; batches: number; inputs_per_batch: number }; worst_slack_ns: number | null;
@@ -31,20 +35,25 @@ type Tile = {
 };
 type TileSummary = Pick<Tile, "key" | "kind" | "dataflow" | "format" | "rows" | "cols" | "lanes" | "fmax_hz" | "area_per_pe_um2" | "pj_per_mac">;
 type Scale = {
-  array: { rows: number; cols: number; units: number; dataflow: string; format: string }; clock_hz: number; batch: number; context: number;
-  model: { name: string; weights: number; weight_bytes: number }; weights_resident: boolean; tokens_per_s: number; energy_per_token_j: number; power_w: number;
-  utilization: number; time_share: Record<string, number>; bottleneck: string; energy_j: Record<string, number>; area_mm2: Record<string, number>;
-  peak_macs_per_s: number; pj_per_mac_at_this_utilization: number; tile: { rows: number; cols: number; fmax_hz: number }; design: Record<string, unknown> & { name: string; compute: { macs_per_s: number; pj_per_mac: number } }; scope: string;
+  arch: Arch; what: string; array: { units: number; format: string }; clock_hz: number; batch: number; context: number;
+  model: { name: string; weights: number; weight_bytes: number }; weights_resident: boolean; weights_where: string; tokens_per_s: number; energy_per_token_j: number; power_w: number;
+  utilization: number; time_share: Record<string, number>; bottleneck: string; energy_j: Record<string, number>; area_mm2: Record<string, number>; memories: Record<string, Mem>;
+  peak_macs_per_s: number; pj_per_mac_at_this_utilization: number; design: Record<string, unknown> & { name: string; compute: { macs_per_s: number; pj_per_mac: number } }; scope: string;
 };
-type Compare = {
-  format: string; workload: string; scope: string;
-  designs: { design: string; units: number | null; energy_per_inference_j: Stat; energy_breakdown_j?: Record<string, number>; inferences_per_s: number; utilization: number | null; accuracy: number;
-    checked: { results_checked: number; mismatches: number } | null; area_mm2: Record<string, number> }[];
-  welch_energy: { a: string; b: string; diff?: number; ci95?: number | null; clear?: boolean | null }[];
-};
+type DesignRow = { design: string; arch: string; units: number | null; energy_per_inference_j: Stat; energy_breakdown_j?: Record<string, number>; inferences_per_s: number;
+  utilization: number | null; accuracy: number; checked: { results_checked: number; mismatches: number } | null; area_mm2: Record<string, number> };
+type Compare = { format: string; workload: string; scope: string; designs: DesignRow[]; welch_energy: { a: string; b: string; diff?: number; ci95?: number | null; clear?: boolean | null }[] };
+type Macro = { name: string; words: number; width_bits: number; bytes: number; area_um2: number; um2_per_bit: number; leakage_w: number; min_period_s: number; access_s: number; access_pj: number; pj_per_byte: number };
+type Catalog = { macros: Macro[]; transistor: { read_pj_per_bit: number; pj_per_byte: number; read_path_s: number; cell_area_um2: number } | null;
+  textbook: { pj_per_byte: number; um2_per_bit: number }; dram_pj_per_byte: number; sources: Record<string, string> };
 
+const ARCHS: [Arch, string][] = [["systolic", "Systolic array"], ["vector", "GPU-like vector core"], ["nmc", "Near-memory (SRAM banks + lanes)"]];
+const SOURCES: [string, string][] = [["openram", "sky130 SRAM macros (OpenRAM)"], ["transistor", "Blocky's transistor simulation (lower bound)"], ["textbook", "Textbook (45 nm)"]];
 const pct = (x: number | null | undefined, d = 1) => (x == null ? "–" : `${(x * 100).toFixed(d)}%`);
 const stat = (s: Stat | undefined, unit: string) => (!s || s.mean == null ? "–" : `${si(s.mean, unit)}${s.ci95 != null ? ` ± ${si(s.ci95, unit)}` : ""}`);
+const pj = (s: Stat) => ({ ...s, mean: (s.mean ?? 0) * 1e-12, ci95: s.ci95 != null ? s.ci95 * 1e-12 : null });
+const tileName = (x: { kind: string; rows: number | null; cols: number | null; dataflow: string; lanes: number | null; format: string }) =>
+  `${x.kind === "systolic" ? `systolic ${x.rows}×${x.cols} ${x.dataflow.replace(/_pe.*/, " (own unit)")}` : x.kind === "nmc" ? `near-memory lanes (${x.lanes})` : `vector core ${x.lanes} lanes`} ${x.format}`;
 
 function useJob<T>(get: (id: number) => Promise<unknown>) {
   const [job, setJob] = useState<Job<T> | null>(null);
@@ -56,39 +65,58 @@ function useJob<T>(get: (id: number) => Promise<unknown>) {
   return [job, setJob] as const;
 }
 
-type Tab = "design" | "tile" | "chip" | "compare";
+function Seg<T extends string>({ value, options, onChange }: { value: T; options: [T, string][]; onChange: (v: T) => void }) {
+  return <div className="seg" role="tablist">{options.map(([k, l]) => <button key={k} role="tab" aria-selected={value === k} className={value === k ? "on" : ""} onClick={() => onChange(k)}>{l}</button>)}</div>;
+}
+
+function MemTable({ mems }: { mems: Record<string, Mem> }) {
+  return (
+    <div className="ac-scroll"><table className="arch-table">
+      <thead><tr><th>Memory</th><th>Built from</th><th>Capacity</th><th>Energy per byte</th><th>Area</th></tr></thead>
+      <tbody>{Object.entries(mems).map(([k, m]) => (
+        <tr key={k}><td>{k}</td><td>{m.source === "openram" ? `${m.macros} × ${(m.macro ?? "").replace("sky130_sram_", "")}` : m.source}</td>
+          <td>{si(m.capacity_bytes, "B")}</td><td>{si(m.pj_per_byte * 1e-12, "J")}</td><td>{(m.area_um2 * 1e-6).toFixed(3)} mm²</td></tr>))}</tbody>
+    </table></div>
+  );
+}
+
+type Tab = "design" | "tile" | "chip" | "compare" | "memories";
 
 export default function AcceleratorLevel({ onApply, target }: { onApply?: (x: Record<string, number>) => void; target?: string }) {
   const [tab, setTab] = useState<Tab>("design");
   const [tiles, setTiles] = useState<TileSummary[]>([]);
   const loadTiles = () => api.accelTiles().then((t) => setTiles(t as TileSummary[])).catch(() => {});
   useEffect(() => { loadTiles(); }, []);
-  const T = (id: Tab, label: string) => <button role="tab" aria-selected={tab === id} className={tab === id ? "on" : ""} onClick={() => setTab(id)}>{label}</button>;
   return (
     <div className="si">
       <section className="cs-chip si-head">
         <div>
-          <h2><Cpu className="im-ico" /> An AI accelerator chip{target ? ` for “${target}”` : ""}</h2>
-          <p className="page-sub">How AI chips like TPUs work: a grid of multiply-add units that data flows through, buffers on the chip, and DRAM behind them.
-            Set it up, and Blocky writes its <b>Verilog</b>, runs a <b>real trained model</b> through it cycle by cycle (every result checked), builds one tile
-            for real on SkyWater 130 nm (layout, clock, power from its own switching), scales that tile to a <b>full chip running a large model</b>, and puts
-            it next to a GPU-like core and an imprinted network.</p>
+          <h2><Cpu className="im-ico" /> Design an AI chip{target ? ` for “${target}”` : ""}</h2>
+          <p className="page-sub">Build a chip from parts and test it the way chip architects do. Pick an architecture (a <b>systolic array</b> like a TPU, a
+            <b> GPU-like</b> vector core, or <b>near-memory compute</b> built around banks of SRAM), its memories (the process kit's real SRAM macros), and a real
+            trained model. Blocky writes the <b>Verilog</b>, runs the model through it cycle by cycle (every result checked), builds one tile for real on SkyWater
+            130 nm, scales it to a <b>full chip running a large model</b>, and compares any designs side by side.</p>
         </div>
-        <div className="seg" role="tablist">{T("design", "1 · Design and run a model")}{T("tile", "2 · Build a tile")}{T("chip", "3 · Full chip")}{T("compare", "4 · Compare designs")}</div>
+        <Seg value={tab} onChange={setTab} options={[["design", "1 · Design and run"], ["tile", "2 · Build a tile"], ["chip", "3 · Full chip"], ["compare", "4 · Compare designs"], ["memories", "Memories"]]} />
       </section>
       <div hidden={tab !== "design"}><DesignTab /></div>
       <div hidden={tab !== "tile"}><TileTab tiles={tiles} onBuilt={loadTiles} /></div>
       <div hidden={tab !== "chip"}><ChipTab tiles={tiles} onApply={onApply} /></div>
       <div hidden={tab !== "compare"}><CompareTab /></div>
+      <div hidden={tab !== "memories"}><MemoriesTab /></div>
     </div>
   );
 }
 
 // ---------- 1. Design and run ----------
 
+const DESIGN0 = { rows: 8, cols: 8, lanes: 8, banks: 4, reuse: 2, bank_macros: 1, dataflow: "ws", format: "int8", mem_source: "openram",
+  weight_kb: 16, act_kb: 16, out_kb: 16, dram_bytes_per_cycle: 8, workload: "digits", batch: 64 };
+
 function DesignTab() {
-  const [arch, setArch] = useState<"systolic" | "vcore">("systolic");
-  const [cfg, setCfg] = useState({ rows: 8, cols: 8, lanes: 8, dataflow: "ws", format: "int8", weight_kb: 16, act_kb: 16, out_kb: 16, dram_bytes_per_cycle: 8, workload: "digits", batch: 64 });
+  const [arch, setArch] = useState<Arch>("systolic");
+  const [cfg, setCfg] = useState(DESIGN0);
+  const [own, setOwn] = useState(false), [pe, setPe] = useState("");
   const [job, setJob] = useJob<RunResult>(api.accelJob);
   const [err, setErr] = useState("");
   useEffect(() => {
@@ -98,14 +126,20 @@ function DesignTab() {
       const jj = j as Job<RunResult>;
       setJob(jj);
       const rc = jj.result?.config;
-      if (rc) { setCfg((c) => ({ ...c, ...Object.fromEntries(Object.entries(rc).filter(([k]) => k in c)) })); if (rc.lanes) setArch("vcore"); }
+      if (rc) { setCfg((c) => ({ ...c, ...Object.fromEntries(Object.entries(rc).filter(([k, v]) => k in c && v != null)) })); if (rc.arch) setArch(rc.arch as Arch); }
     }).catch(() => {});
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const set = (k: keyof typeof cfg, v: string) => setCfg({ ...cfg, [k]: typeof cfg[k] === "number" ? Number(v) : v });
+  const loadTemplate = async () => {
+    try { setPe((await api.accelUnitTemplate({ dataflow: cfg.dataflow, format: cfg.format, rows: cfg.rows, cols: cfg.cols })).verilog); }
+    catch (e) { setErr((e as Error).message); }
+  };
   const start = async () => {
     setErr("");
-    try { const { id } = await (arch === "systolic" ? api.accelRun(cfg) : api.accelVcore(cfg)); setJob({ id, status: "running", step: "starting", result: null, error: null }); }
-    catch (e) { setErr((e as Error).message); }
+    try {
+      const { id } = await api.accelRun({ ...cfg, arch, ...(arch === "systolic" && own && pe.trim() ? { pe_verilog: pe } : {}) });
+      setJob({ id, status: "running", step: "starting", result: null, error: null });
+    } catch (e) { setErr((e as Error).message); }
   };
   const r = job?.result;
   const num = (k: keyof typeof cfg, label: string, min: number, max: number, step: number | "any" = 1) => (
@@ -113,27 +147,43 @@ function DesignTab() {
   return (
     <div className="si-grid">
       <section className="cs-chip">
-        <div className="seg" role="tablist">
-          <button role="tab" aria-selected={arch === "systolic"} className={arch === "systolic" ? "on" : ""} onClick={() => setArch("systolic")}>Systolic array (ASIC)</button>
-          <button role="tab" aria-selected={arch === "vcore"} className={arch === "vcore" ? "on" : ""} onClick={() => setArch("vcore")}>GPU-like vector core</button>
-        </div>
+        <Seg value={arch} onChange={setArch} options={ARCHS} />
         <div className="si-fields">
-          {arch === "systolic" ? <>
+          {arch === "systolic" && <>
             {num("rows", "Rows of units", 1, 32)}{num("cols", "Columns of units", 1, 32)}
             <label>How data flows<select className="field select" value={cfg.dataflow} onChange={(e) => set("dataflow", e.target.value)}>
               <option value="ws">Weight-stationary (weights stay, inputs flow; like a TPU)</option>
               <option value="os">Output-stationary (sums stay, inputs and weights flow)</option></select></label>
-          </> : num("lanes", "Lanes (multiply-add units)", 1, 64)}
+          </>}
+          {arch === "vector" && num("lanes", "Lanes (multiply-add units)", 1, 64)}
+          {arch === "nmc" && <>
+            {num("banks", "Memory banks (each with its own lanes)", 1, 64)}
+            {num("reuse", "Input rows sharing each weight read", 1, 16)}
+            {num("bank_macros", "SRAM macros side by side per bank (word width)", 1, 8)}
+            {num("act_kb", "Activation memory (KB)", 0.0625, 1e6, "any")}
+          </>}
           <label>Number format<select className="field select" value={cfg.format} onChange={(e) => set("format", e.target.value)}>
             <option value="int8">int8 (8-bit weights and activations)</option><option value="int4">int4 (4-bit)</option></select></label>
-          {arch === "systolic" && <>
+          <label>Memories from<select className="field select" value={cfg.mem_source} onChange={(e) => set("mem_source", e.target.value)}>
+            {SOURCES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></label>
+          {arch !== "nmc" && <>
             {num("weight_kb", "Weight buffer (KB)", 0.0625, 1e6, "any")}{num("act_kb", "Activation buffer (KB)", 0.0625, 1e6, "any")}
-            {num("out_kb", "Partial-sum buffer (KB)", 0.0625, 1e6, "any")}{num("dram_bytes_per_cycle", "DRAM bandwidth (bytes per cycle)", 0.01, 1e5, "any")}
+            {num("out_kb", "Partial-sum buffer (KB)", 0.0625, 1e6, "any")}
           </>}
+          {arch === "systolic" && num("dram_bytes_per_cycle", "DRAM bandwidth (bytes per cycle)", 0.01, 1e5, "any")}
           <label>Model to run<select className="field select" value={cfg.workload} onChange={(e) => set("workload", e.target.value)}>
             <option value="digits">Digit reader (64 → 16 → 10)</option><option value="lm">Tiny language model (96 → 64 → 32)</option></select></label>
           {num("batch", "Inputs at once (batch)", 1, 360)}
         </div>
+        {arch === "systolic" && <div className="ac-own">
+          <label className="si-check"><input type="checkbox" checked={own} onChange={(e) => { setOwn(e.target.checked); if (e.target.checked && !pe) loadTemplate(); }} />
+            Use my own unit (Verilog: a different multiplier, an approximate one, anything with the same ports)</label>
+          {own && <>
+            <textarea className="field ac-code" rows={14} spellCheck={false} value={pe} onChange={(e) => setPe(e.target.value)} aria-label="Your unit's Verilog (module pe)" />
+            <div className="flow-toolbar"><button className="btn ghost" onClick={loadTemplate}>Start again from Blocky's unit</button>
+              <span className="row-sub">Every result is still checked against exact arithmetic: an approximate unit shows how far off it is.</span></div>
+          </>}
+        </div>}
         <div className="flow-toolbar">
           <button className="btn" onClick={start} disabled={job?.status === "running"}>{job?.status === "running" ? <Loader2 className="spin" /> : <Play />} Run the model on it</button>
           {job?.status === "running" && <span className="row-sub" role="status">{job.step}…</span>}
@@ -142,33 +192,38 @@ function DesignTab() {
         <p className="row-sub">The network is trained at this format the first time (a minute), then cached. The language model needs WikiText-2 (downloaded with any quality test).</p>
       </section>
       <section className="cs-chip si-results">
-        {!r && <p className="row-sub">Press “Run the model on it”. The generated Verilog runs every cycle of the run; small designs take seconds.</p>}
-        {r && <RunView r={r} arch={arch} />}
+        {!r && <p className="row-sub">Press “Run the model on it”. The generated Verilog runs every cycle; small designs take seconds.</p>}
+        {r && <RunView r={r} />}
       </section>
     </div>
   );
 }
 
-function RunView({ r, arch }: { r: RunResult; arch: "systolic" | "vcore" }) {
+function RunView({ r }: { r: RunResult }) {
+  const arch = (r.config.arch ?? "systolic") as Arch;
   const ok = r.rtl.ran && r.rtl.mismatches === 0;
+  const label = arch === "systolic" ? `Systolic ${r.config.rows}×${r.config.cols} ${r.config.dataflow}${r.config.pe_verilog ? " (own unit)" : ""}`
+    : arch === "vector" ? `Vector core ${r.config.lanes} lanes` : `Near-memory ${r.config.banks} banks × ${r.shape?.lanes} lanes`;
   return (
     <>
       <div className="arch-big si-big">
         <div><b>{r.total.cycles_per_inference.toFixed(1)}</b><span>cycles per input ({r.total.cycles.toLocaleString()} for {r.batch})</span></div>
         <div><b>{pct(r.total.utilization)}</b><span>of the multiply-add units busy on average</span></div>
-        {r.total.stall_share != null && <div><b className={r.total.stall_share > 0.3 ? "si-bad" : ""}>{pct(r.total.stall_share)}</b><span>of the time waiting for memory</span></div>}
-        <div><b className={ok ? "" : "si-bad"}>{ok ? <><Check className="rtl-ok" /> {r.rtl.results_checked.toLocaleString()}</> : r.rtl.ran ? `${r.rtl.mismatches} wrong` : "–"}</b>
-          <span>{r.rtl.ran ? "results from the Verilog, each checked" : "RTL not run (Icarus Verilog missing)"}</span></div>
+        {arch === "systolic" && r.total.stall_share != null && <div><b className={r.total.stall_share > 0.3 ? "si-bad" : ""}>{pct(r.total.stall_share)}</b><span>of the time waiting for memory</span></div>}
+        <div><b className={ok ? "" : "si-bad"}>{ok ? <><Check className="rtl-ok" /> {r.rtl.results_checked.toLocaleString()}</> : r.rtl.ran ? `${r.rtl.mismatches} of ${r.rtl.results_checked.toLocaleString()} differ` : "–"}</b>
+          <span>{r.rtl.ran ? "results from the Verilog, each checked against exact arithmetic" : "RTL not run (Icarus Verilog missing)"}</span></div>
       </div>
       <dl className="arch-dl ac-dl">
         <dt>Answers right ({r.workload})</dt><dd>{pct(r.accuracy)} of {r.batch} · same as the integer model on {pct(r.rtl.matches_integer_model, 0)}</dd>
-        {r.energy && <><dt>Energy per input (from the measured tile)</dt><dd>{stat(r.energy.per_inference_j, "J")}</dd>
+        {r.energy && <><dt>Energy per input (measured tile and memories)</dt><dd>{stat(r.energy.per_inference_j, "J")}</dd>
           <dt>Of which</dt><dd>{Object.entries(r.energy.breakdown_j).map(([k, v]) => `${k} ${si(v, "J")}`).join(" · ")}</dd>
-          <dt>Energy per multiply-add (array)</dt><dd>{si(r.energy.per_mac_j, "J")}</dd></>}
-        {!r.energy && <><dt>Energy</dt><dd className="muted">Build a {arch === "systolic" ? `${r.config.dataflow === "ws" ? "weight" : "output"}-stationary ${r.config.format}` : `vector core ${r.config.format}`} tile (step 2) to get measured energy.</dd></>}
-        {r.seconds_per_inference && <><dt>Time per input at the tile's clock</dt><dd>{si(r.seconds_per_inference, "s")}</dd></>}
-        {r.total.dram_bytes != null && <><dt>Traffic: DRAM · buffers</dt><dd>{si(r.total.dram_bytes, "B")} · {si(r.total.sram_bytes, "B")}</dd></>}
+          <dt>Energy per multiply-add (compute only)</dt><dd>{si(r.energy.per_mac_j, "J")}</dd></>}
+        {!r.energy && <><dt>Energy</dt><dd className="muted">Build a matching tile (step 2) to get measured energy and speed.</dd></>}
+        {r.seconds_per_inference && <><dt>Time per input at the chip's clock</dt><dd>{si(r.seconds_per_inference, "s")}</dd></>}
+        {r.area_mm2 && <><dt>Area</dt><dd>{Object.entries(r.area_mm2).filter(([k]) => k !== "total").map(([k, v]) => `${k} ${v.toFixed(3)} mm²`).join(" · ")} · total {r.area_mm2.total?.toFixed(3)} mm²</dd></>}
+        {arch === "nmc" && r.shape && <><dt>Each bank</dt><dd>reads a {r.shape.word_bits}-bit word per cycle ({r.shape.wpw} weights){r.shape.macro ? ` from ${r.shape.macro}` : ""}, used by {r.shape.lanes} lanes</dd></>}
       </dl>
+      {r.memories && <MemTable mems={r.memories} />}
       <table className="arch-table">
         <thead><tr><th>Layer</th><th>Matrix</th><th>Cycles</th><th>Busy</th>{arch === "systolic" && <th>Stalled</th>}<th>Exact</th></tr></thead>
         <tbody>{r.layers.map((L) => (
@@ -177,7 +232,7 @@ function RunView({ r, arch }: { r: RunResult; arch: "systolic" | "vcore" }) {
       </table>
       {r.timeline && r.timeline.length > 0 && <Timeline t={r.timeline} />}
       <p className="row-sub">{r.scope}</p>
-      <SaveToProject level="accelerator" label={`${arch === "systolic" ? `Systolic ${r.config.rows}×${r.config.cols} ${r.config.dataflow}` : `Vector core ${r.config.lanes} lanes`} ${r.config.format}, ${r.config.workload}`}
+      <SaveToProject level="accelerator" label={`${label} ${r.config.format}, ${r.config.mem_source} memory, ${r.config.workload}`}
         config={r.config as Record<string, unknown>} results={{ ...r, verilog: undefined, timeline: undefined }} />
       {r.verilog && <details><summary className="row-sub">The generated Verilog</summary><pre className="ac-code">{r.verilog}</pre></details>}
     </>
@@ -206,7 +261,7 @@ function Timeline({ t }: { t: { layer: number; stall: number; compute: number }[
 // ---------- 2. Build a tile ----------
 
 function TileTab({ tiles, onBuilt }: { tiles: TileSummary[]; onBuilt: () => void }) {
-  const [cfg, setCfg] = useState({ kind: "systolic", rows: 4, lanes: 8, dataflow: "ws", format: "int8", detailed: false });
+  const [cfg, setCfg] = useState({ kind: "systolic", rows: 4, lanes: 8, reuse: 2, dataflow: "ws", format: "int8", detailed: false });
   const [job, setJob] = useJob<Tile>(api.accelJob);
   const [shown, setShown] = useState<Tile | null>(null);
   const [err, setErr] = useState("");
@@ -218,17 +273,20 @@ function TileTab({ tiles, onBuilt }: { tiles: TileSummary[]; onBuilt: () => void
   };
   const open = (key: string) => api.accelTileGet(key).then((t) => setShown(t as Tile)).catch((e) => setErr((e as Error).message));
   const t = shown;
+  const n = (k: "rows" | "lanes" | "reuse", label: string, min: number, max: number) => (
+    <label>{label}<input className="field" type="number" min={min} max={max} value={cfg[k]} onChange={(e) => setCfg({ ...cfg, [k]: Number(e.target.value) })} /></label>);
   return (
     <div className="si-grid">
       <section className="cs-chip">
         <div className="si-fields">
           <label>What to build<select className="field select" value={cfg.kind} onChange={(e) => setCfg({ ...cfg, kind: e.target.value })}>
-            <option value="systolic">A tile of the systolic array</option><option value="vcore">The GPU-like vector core</option></select></label>
-          {cfg.kind === "systolic" ? <>
-            <label>Tile size (units per side)<input className="field" type="number" min={2} max={8} value={cfg.rows} onChange={(e) => setCfg({ ...cfg, rows: Number(e.target.value) })} /></label>
+            <option value="systolic">A tile of the systolic array</option><option value="vcore">The GPU-like vector core</option>
+            <option value="nmc">The lanes beside one near-memory bank</option></select></label>
+          {cfg.kind === "systolic" && <>{n("rows", "Tile size (units per side)", 2, 8)}
             <label>How data flows<select className="field select" value={cfg.dataflow} onChange={(e) => setCfg({ ...cfg, dataflow: e.target.value })}>
-              <option value="ws">Weight-stationary</option><option value="os">Output-stationary</option></select></label>
-          </> : <label>Lanes<input className="field" type="number" min={2} max={32} value={cfg.lanes} onChange={(e) => setCfg({ ...cfg, lanes: Number(e.target.value) })} /></label>}
+              <option value="ws">Weight-stationary</option><option value="os">Output-stationary</option></select></label></>}
+          {cfg.kind === "vcore" && n("lanes", "Lanes", 2, 32)}
+          {cfg.kind === "nmc" && n("reuse", "Input rows sharing each weight read", 1, 8)}
           <label>Number format<select className="field select" value={cfg.format} onChange={(e) => setCfg({ ...cfg, format: e.target.value })}>
             <option value="int8">int8</option><option value="int4">int4</option></select></label>
           <label className="si-check"><input type="checkbox" checked={cfg.detailed} onChange={(e) => setCfg({ ...cfg, detailed: e.target.checked })} />Detailed routing and design-rule check (much slower)</label>
@@ -239,14 +297,14 @@ function TileTab({ tiles, onBuilt }: { tiles: TileSummary[]; onBuilt: () => void
         </div>
         {(err || job?.error) && <p className="error" role="alert">{err || job?.error}</p>}
         <p className="row-sub">Synthesis onto sky130 cells, the gates run on 5 batches of real inputs (results checked), OpenROAD placement, clock tree and routing,
-          power for each batch's switching and with the inputs idle. A 4 × 4 tile takes a few minutes. Each new build replaces the last one of its kind, dataflow and format.</p>
+          power for each batch from every cell's measured switching, and with the inputs idle. A few minutes. Each build replaces the last of its kind, dataflow and format.
+          A systolic tile with your own unit is built from the Design tab's unit when you build from there.</p>
         {tiles.length > 0 && <>
           <h3 className="arch-h">Built tiles</h3>
           <table className="arch-table"><thead><tr><th>Tile</th><th>Clock</th><th>Area per unit</th><th>Energy per multiply-add</th></tr></thead>
             <tbody>{tiles.map((x) => (
               <tr key={x.key} className="ac-row" onClick={() => open(x.key)} title="Show this tile">
-                <td>{x.kind === "systolic" ? `${x.rows}×${x.cols} ${x.dataflow}` : `vector core ${x.lanes} lanes`} {x.format}</td>
-                <td>{si(x.fmax_hz, "Hz")}</td><td>{x.area_per_pe_um2.toFixed(0)} µm²</td><td>{stat(x.pj_per_mac && { ...x.pj_per_mac, mean: (x.pj_per_mac.mean ?? 0) * 1e-12, ci95: x.pj_per_mac.ci95 != null ? x.pj_per_mac.ci95 * 1e-12 : null }, "J")}</td></tr>))}</tbody></table>
+                <td>{tileName(x)}</td><td>{si(x.fmax_hz, "Hz")}</td><td>{x.area_per_pe_um2.toFixed(0)} µm²</td><td>{stat(x.pj_per_mac && pj(x.pj_per_mac), "J")}</td></tr>))}</tbody></table>
         </>}
       </section>
       <section className="cs-chip si-results">
@@ -255,8 +313,8 @@ function TileTab({ tiles, onBuilt }: { tiles: TileSummary[]; onBuilt: () => void
           <div className="arch-big si-big">
             <div><b>{si(t.fmax_hz, "Hz")}</b><span>clock with wires and clock tree</span></div>
             <div><b>{t.area_per_pe_um2.toFixed(0)} µm²</b><span>per multiply-add unit ({t.synthesis.cells.toLocaleString()} cells in all)</span></div>
-            <div><b>{stat({ ...t.pj_per_mac, mean: (t.pj_per_mac.mean ?? 0) * 1e-12, ci95: t.pj_per_mac.ci95 != null ? t.pj_per_mac.ci95 * 1e-12 : null }, "J")}</b><span>energy per useful multiply-add, real data (95 % interval over {t.check.batches} batches)</span></div>
-            <div><b className={t.check.mismatches ? "si-bad" : ""}>{t.check.mismatches ? `${t.check.mismatches} wrong` : <><Check className="rtl-ok" /> {t.check.results_checked}</>}</b><span>results from the gates, each checked</span></div>
+            <div><b>{stat(pj(t.pj_per_mac), "J")}</b><span>energy per useful multiply-add, real data (95 % interval over {t.check.batches} batches)</span></div>
+            <div><b className={t.check.mismatches ? "si-bad" : ""}>{t.check.mismatches ? `${t.check.mismatches} differ` : <><Check className="rtl-ok" /> {t.check.results_checked}</>}</b><span>results from the gates, each checked</span></div>
           </div>
           <dl className="arch-dl ac-dl">
             <dt>Power per batch of inputs</dt><dd>{t.power_w.batches.map((p) => si(p, "W")).join(" · ")} (idle: {si(t.power_w.idle, "W")})</dd>
@@ -267,7 +325,7 @@ function TileTab({ tiles, onBuilt }: { tiles: TileSummary[]; onBuilt: () => void
           </dl>
           {t.note && <p className="row-sub" role="note">{t.note}</p>}
           {t.layout && <LayoutCanvas layout={t.layout} />}
-          <SaveToProject level="accelerator" label={`Tile: ${t.key}`} config={{ key: t.key }} results={{ ...t, layout: undefined, verilog: undefined }} />
+          <SaveToProject level="accelerator" label={`Tile: ${tileName(t)}`} config={{ key: t.key }} results={{ ...t, layout: undefined, verilog: undefined }} />
           <details><summary className="row-sub">Its Verilog</summary><pre className="ac-code">{t.verilog}</pre></details>
         </>}
       </section>
@@ -278,69 +336,81 @@ function TileTab({ tiles, onBuilt }: { tiles: TileSummary[]; onBuilt: () => void
 // ---------- 3. Full chip ----------
 
 function ChipTab({ tiles, onApply }: { tiles: TileSummary[]; onApply?: (x: Record<string, number>) => void }) {
-  const systolic = tiles.filter((t) => t.kind === "systolic");
-  const [cfg, setCfg] = useState({ tile: "", rows: 128, sram_mb: 8, buffer_kb: 512, dram_gbps: 100, model: "transformer", batch: 1, context: 2048, clock_mhz: 0 });
+  const [arch, setArch] = useState<Arch>("systolic");
+  const [cfg, setCfg] = useState({ tile: "", rows: 128, banks: 1024, reuse: 2, bank_macros: 1, cores: 64, lanes: 16, sram_mb: 8, buffer_kb: 512,
+    dram_gbps: 100, model: "transformer", batch: 1, context: 2048, clock_mhz: 0, mem_source: "openram" });
   const [presets, setPresets] = useState<ArchPresets | null>(null);
   const [res, setRes] = useState<Scale | null>(null);
   const [busy, setBusy] = useState(false), [err, setErr] = useState(""), [saved, setSaved] = useState(false);
   const addDesign = useContext(ProjectDesign);
   useEffect(() => { api.archPresets().then(setPresets).catch(() => {}); }, []);
-  const tileKey = cfg.tile || systolic[0]?.key || "";
-  const tile = systolic.find((t) => t.key === tileKey);
+  const kind = arch === "vector" ? "vcore" : arch;
+  const mine = tiles.filter((t) => t.kind === kind);
+  const tileKey = mine.some((t) => t.key === cfg.tile) ? cfg.tile : mine[0]?.key ?? "";
+  const tile = mine.find((t) => t.key === tileKey);
   const run = async () => {
     if (!tile) return;
     setBusy(true); setErr(""); setSaved(false);
     try {
-      setRes(await api.accelScale({ dataflow: tile.dataflow, format: tile.format, rows: cfg.rows, cols: cfg.rows, sram_mb: cfg.sram_mb, buffer_kb: cfg.buffer_kb,
-        dram_gbps: cfg.dram_gbps, model: cfg.model, batch: cfg.batch, context: cfg.context, ...(cfg.clock_mhz ? { clock_hz: cfg.clock_mhz * 1e6 } : {}) }) as Scale);
+      setRes(await api.accelScale({ arch, format: tile.format, mem_source: cfg.mem_source, dram_gbps: cfg.dram_gbps, model: cfg.model, batch: cfg.batch, context: cfg.context,
+        ...(cfg.clock_mhz ? { clock_hz: cfg.clock_mhz * 1e6 } : {}),
+        ...(arch === "systolic" ? { dataflow: tile.dataflow.replace(/_pe.*/, ""), rows: cfg.rows, cols: cfg.rows, sram_mb: cfg.sram_mb, buffer_kb: cfg.buffer_kb } : {}),
+        ...(arch === "nmc" ? { banks: cfg.banks, reuse: cfg.reuse, bank_macros: cfg.bank_macros, buffer_kb: cfg.buffer_kb } : {}),
+        ...(arch === "vector" ? { cores: cfg.cores, lanes: cfg.lanes, sram_mb: cfg.sram_mb } : {}) }) as Scale);
     } catch (e) { setErr((e as Error).message); }
     setBusy(false);
   };
   const n = (k: keyof typeof cfg, label: string, min: number, max: number) => (
     <label>{label}<input className="field" type="number" min={min} max={max} step="any" value={cfg[k] as number} onChange={(e) => setCfg({ ...cfg, [k]: Number(e.target.value) })} /></label>);
-  if (!systolic.length) return <section className="cs-chip"><p className="row-sub">Build a systolic tile first (step 2): the full chip is that tile, measured, repeated.</p></section>;
   return (
     <div className="si-grid">
       <section className="cs-chip">
-        <div className="si-fields">
-          <label>Measured tile<select className="field select" value={tileKey} onChange={(e) => setCfg({ ...cfg, tile: e.target.value })}>
-            {systolic.map((t) => <option key={t.key} value={t.key}>{t.rows}×{t.cols} {t.dataflow} {t.format} ({si(t.fmax_hz, "Hz")})</option>)}</select></label>
-          {n("rows", "Array side (units)", 4, 1024)}
-          {n("clock_mhz", "Clock (MHz, 0 = the tile's)", 0, 5000)}
-          {n("sram_mb", "On-chip SRAM (MB)", 0.01, 4096)}
-          {n("buffer_kb", "Of which activation and sum buffers (KB each)", 1, 1e6)}
-          {n("dram_gbps", "DRAM bandwidth (GB/s)", 1, 100000)}
-          <label>Model<select className="field select" value={cfg.model} onChange={(e) => setCfg({ ...cfg, model: e.target.value })}>
-            {Object.entries(presets?.models ?? { transformer: { name: "transformer" } }).map(([k, m]) => <option key={k} value={k}>{m.name}</option>)}</select></label>
-          {n("batch", "Batch (tokens at once)", 1, 4096)}
-          {n("context", "Context (tokens)", 0, 1000000)}
-        </div>
-        <div className="flow-toolbar"><button className="btn" onClick={run} disabled={busy}>{busy ? <Loader2 className="spin" /> : <Play />} Scale it up</button></div>
+        <Seg value={arch} onChange={(a) => { setArch(a); setRes(null); }} options={ARCHS} />
+        {!tile ? <p className="row-sub">Build a {arch === "systolic" ? "systolic" : arch === "nmc" ? "near-memory lanes" : "vector core"} tile first (step 2): the full chip is that tile, measured, repeated.</p> : <>
+          <div className="si-fields">
+            <label>Measured tile<select className="field select" value={tileKey} onChange={(e) => setCfg({ ...cfg, tile: e.target.value })}>
+              {mine.map((t) => <option key={t.key} value={t.key}>{tileName(t)} ({si(t.fmax_hz, "Hz")})</option>)}</select></label>
+            {arch === "systolic" && <>{n("rows", "Array side (units)", 4, 1024)}{n("sram_mb", "On-chip SRAM (MB)", 0.01, 4096)}{n("buffer_kb", "Of which activation and sum buffers (KB each)", 1, 1e6)}</>}
+            {arch === "nmc" && <>{n("banks", "Banks (weights spread over them)", 1, 1000000)}{n("reuse", "Tokens sharing each weight read", 1, 64)}{n("bank_macros", "Macros side by side per bank", 1, 8)}{n("buffer_kb", "Activation memory (KB)", 1, 1e6)}</>}
+            {arch === "vector" && <>{n("cores", "Cores", 1, 100000)}{n("lanes", "Lanes per core", 1, 64)}{n("sram_mb", "On-chip SRAM (MB)", 0.01, 4096)}</>}
+            <label>Memories from<select className="field select" value={cfg.mem_source} onChange={(e) => setCfg({ ...cfg, mem_source: e.target.value })}>
+              {SOURCES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></label>
+            {n("clock_mhz", "Clock (MHz, 0 = the tile's and memory's)", 0, 5000)}
+            {n("dram_gbps", "DRAM bandwidth (GB/s)", 1, 100000)}
+            <label>Model<select className="field select" value={cfg.model} onChange={(e) => setCfg({ ...cfg, model: e.target.value })}>
+              {Object.entries(presets?.models ?? { transformer: { name: "transformer" } }).map(([k, m]) => <option key={k} value={k}>{m.name}</option>)}</select></label>
+            {n("batch", "Batch (tokens at once)", 1, 4096)}
+            {n("context", "Context (tokens)", 0, 1000000)}
+          </div>
+          <div className="flow-toolbar"><button className="btn" onClick={run} disabled={busy}>{busy ? <Loader2 className="spin" /> : <Play />} Scale it up</button></div>
+        </>}
         {err && <p className="error" role="alert">{err}</p>}
       </section>
       <section className="cs-chip si-results">
-        {!res && <p className="row-sub">A {cfg.rows}×{cfg.rows} array of the measured tile, with SRAM and DRAM, generating tokens of a large model. Try batch 1 against batch 64.</p>}
+        {!res && <p className="row-sub">The measured tile repeated into a whole chip with its memories, generating tokens of a large model. Try batch 1 against batch 64,
+          and a near-memory chip (weights never move) against a systolic one (weights streamed when they don't fit).</p>}
         {res && <>
+          <h3 className="arch-h">{res.what}</h3>
           <div className="arch-big si-big">
             <div><b>{si(res.tokens_per_s, "tok/s")}</b><span>{res.model.name}, batch {res.batch}</span></div>
             <div><b>{si(res.energy_per_token_j, "J")}</b><span>energy per token</span></div>
-            <div><b className={res.utilization < 0.1 ? "si-bad" : ""}>{pct(res.utilization, 2)}</b><span>of the array busy</span></div>
+            <div><b className={res.utilization < 0.1 ? "si-bad" : ""}>{pct(res.utilization, 2)}</b><span>of the multiply-add units busy</span></div>
             <div><b>{res.area_mm2.total.toFixed(1)} mm²</b><span>{si(res.power_w, "W")} at {si(res.clock_hz, "Hz")}</span></div>
           </div>
           <dl className="arch-dl ac-dl">
             <dt>Where the time goes</dt><dd>{Object.entries(res.time_share).map(([k, v]) => `${k} ${pct(v)}`).join(" · ")}</dd>
-            <dt>Weights</dt><dd>{si(res.model.weight_bytes, "B")} in {res.array.format}: {res.weights_resident ? "kept in on-chip SRAM" : "streamed from DRAM every token (they don't fit on chip)"}</dd>
+            <dt>Weights</dt><dd>{si(res.model.weight_bytes, "B")} in {res.array.format}: {res.weights_where}</dd>
             <dt>Energy per token</dt><dd>{Object.entries(res.energy_j).map(([k, v]) => `${k} ${si(v, "J")}`).join(" · ")}</dd>
             <dt>Area</dt><dd>{Object.entries(res.area_mm2).filter(([k]) => k !== "total").map(([k, v]) => `${k} ${v.toFixed(2)} mm²`).join(" · ")}</dd>
             <dt>Peak · energy per multiply-add here</dt><dd>{si(res.peak_macs_per_s, "MAC/s")} · {si(res.pj_per_mac_at_this_utilization * 1e-12, "J")}</dd>
           </dl>
+          <MemTable mems={res.memories} />
           <p className="row-sub">{res.scope}</p>
           <div className="flow-toolbar">
             {onApply && <button className="btn" onClick={() => onApply({ macs_per_s: res.design.compute.macs_per_s, pj_per_mac: res.design.compute.pj_per_mac })}>Use as this block's compute</button>}
             {addDesign && <button className="btn ghost" disabled={saved} onClick={async () => { await addDesign(res.design.name, res.design); setSaved(true); }}>
               {saved ? <><Check /> Added to the project's designs</> : "Add as a project design"}</button>}
-            <SaveToProject level="accelerator" label={`Full chip: ${res.array.rows}×${res.array.cols} ${res.array.format}, ${res.model.name}, batch ${res.batch}`}
-              config={{ ...cfg }} results={res as unknown as Record<string, unknown>} />
+            <SaveToProject level="accelerator" label={`Full chip: ${res.what}, ${res.model.name}, batch ${res.batch}`} config={{ arch, ...cfg }} results={res as unknown as Record<string, unknown>} />
           </div>
         </>}
       </section>
@@ -350,32 +420,59 @@ function ChipTab({ tiles, onApply }: { tiles: TileSummary[]; onApply?: (x: Recor
 
 // ---------- 4. Compare ----------
 
+type CDesign = { arch: Arch | "imprint"; rows?: number; dataflow?: string; lanes?: number; banks?: number; reuse?: number; mem_source?: string; weight_kb?: number; act_kb?: number; out_kb?: number };
+const COMPARE0: CDesign[] = [
+  { arch: "systolic", rows: 8, dataflow: "ws", mem_source: "openram", weight_kb: 2, act_kb: 2, out_kb: 2 },
+  { arch: "vector", lanes: 64, mem_source: "openram", weight_kb: 2, act_kb: 2, out_kb: 2 },
+  { arch: "nmc", banks: 4, reuse: 2, mem_source: "openram" },
+  { arch: "imprint" },
+];
+
 function CompareTab() {
-  const [cfg, setCfg] = useState({ format: "int4", rows: 8, lanes: 64, batch: 120 });
+  const [designs, setDesigns] = useState<CDesign[]>(COMPARE0);
+  const [cfg, setCfg] = useState({ format: "int4", batch: 120 });
   const [job, setJob] = useJob<Compare>(api.accelJob);
   const [err, setErr] = useState("");
+  const upd = (i: number, d: Partial<CDesign>) => setDesigns(designs.map((x, k) => (k === i ? { ...x, ...d } : x)));
   const start = async () => {
     setErr("");
-    try { const { id } = await api.accelCompare(cfg); setJob({ id, status: "running", step: "starting", result: null, error: null }); }
-    catch (e) { setErr((e as Error).message); }
+    try {
+      const body = designs.map((d) => (d.arch === "systolic" ? { ...d, cols: d.rows } : d));
+      const { id } = await api.accelCompare({ ...cfg, designs: body });
+      setJob({ id, status: "running", step: "starting", result: null, error: null });
+    } catch (e) { setErr((e as Error).message); }
   };
   const r = job?.result;
+  const small = (i: number, k: keyof CDesign, label: string, min: number, max: number) => (
+    <label>{label}<input className="field" type="number" min={min} max={max} value={designs[i][k] as number} onChange={(e) => upd(i, { [k]: Number(e.target.value) })} /></label>);
   return (
     <section className="cs-chip">
-      <p className="page-sub">The same trained digit reader, the same test inputs, the same sky130 cells, three ways: a <b>systolic array</b> (dedicated hardware,
-        data flows through), a <b>GPU-like vector core</b> (general-purpose: every operation is an instruction, operands go through registers), and the network
-        <b> imprinted into logic</b> (no memory, no instructions: the weights are the wiring).</p>
-      <div className="si-fields">
-        <label>Number format<select className="field select" value={cfg.format} onChange={(e) => setCfg({ ...cfg, format: e.target.value })}>
-          <option value="int4">int4</option><option value="int8">int8 (the imprinted chip gets much larger)</option></select></label>
-        <label>Systolic array side<input className="field" type="number" min={2} max={32} value={cfg.rows} onChange={(e) => setCfg({ ...cfg, rows: Number(e.target.value), lanes: Number(e.target.value) ** 2 })} /></label>
-        <label>Vector core lanes (same units by default)<input className="field" type="number" min={2} max={64} value={cfg.lanes} onChange={(e) => setCfg({ ...cfg, lanes: Number(e.target.value) })} /></label>
-        <label>Test inputs<input className="field" type="number" min={8} max={360} value={cfg.batch} onChange={(e) => setCfg({ ...cfg, batch: Number(e.target.value) })} /></label>
+      <p className="page-sub">Any designs on the same trained digit reader, the same test inputs and the same sky130 cells. Each runs at gate-checked RTL; energy comes from
+        its measured tile and its memories, with 95 % intervals over batches of real inputs. Missing tiles are built first.</p>
+      <div className="ac-designs">
+        {designs.map((d, i) => (
+          <div key={i} className="ac-design">
+            <div className="si-fields">
+              <label>Design {i + 1}<select className="field select" value={d.arch} onChange={(e) => upd(i, { arch: e.target.value as CDesign["arch"] })}>
+                {ARCHS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}<option value="imprint">Imprinted into logic</option></select></label>
+              {d.arch === "systolic" && <>{small(i, "rows", "Side", 2, 32)}
+                <label>Dataflow<select className="field select" value={d.dataflow ?? "ws"} onChange={(e) => upd(i, { dataflow: e.target.value })}><option value="ws">weight-stationary</option><option value="os">output-stationary</option></select></label></>}
+              {d.arch === "vector" && small(i, "lanes", "Lanes", 2, 64)}
+              {d.arch === "nmc" && <>{small(i, "banks", "Banks", 1, 64)}{small(i, "reuse", "Rows per read", 1, 16)}</>}
+              {d.arch !== "imprint" && <label>Memories<select className="field select" value={d.mem_source ?? "openram"} onChange={(e) => upd(i, { mem_source: e.target.value })}>
+                {SOURCES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></label>}
+            </div>
+            <button className="icon-btn danger" title="Remove this design" disabled={designs.length <= 1} onClick={() => setDesigns(designs.filter((_, k) => k !== i))}><Trash2 /></button>
+          </div>))}
       </div>
       <div className="flow-toolbar">
+        <button className="btn ghost" disabled={designs.length >= 6} onClick={() => setDesigns([...designs, { arch: "nmc", banks: 8, reuse: 1, mem_source: "openram" }])}><Plus /> Add a design</button>
+        <label className="ac-inline">Format<select className="field select" value={cfg.format} onChange={(e) => setCfg({ ...cfg, format: e.target.value })}>
+          <option value="int4">int4</option><option value="int8">int8 (the imprinted chip gets much larger)</option></select></label>
+        <label className="ac-inline">Test inputs<input className="field" type="number" min={8} max={360} value={cfg.batch} onChange={(e) => setCfg({ ...cfg, batch: Number(e.target.value) })} /></label>
         <button className="btn" onClick={start} disabled={job?.status === "running"}>{job?.status === "running" ? <Loader2 className="spin" /> : <Play />} Compare</button>
-        {job?.status === "running" && <span className="row-sub" role="status">{job.step}… (the first time builds both tiles and lays out the imprinted chip: up to half an hour)</span>}
       </div>
+      {job?.status === "running" && <p className="row-sub" role="status">{job.step}… (missing tiles and the imprinted chip's layout are built the first time: up to half an hour)</p>}
       {(err || job?.error) && <p className="error" role="alert">{err || job?.error}</p>}
       {r && <>
         <table className="arch-table">
@@ -383,15 +480,74 @@ function CompareTab() {
           <tbody>{r.designs.map((d) => (
             <tr key={d.design}><td>{d.design}</td><td>{stat(d.energy_per_inference_j, "J")}
               {d.energy_breakdown_j && <div className="row-sub">{Object.entries(d.energy_breakdown_j).map(([k, v]) => `${k} ${si(v, "J")}`).join(" · ")}</div>}</td><td>{si(d.inferences_per_s, "/s")}</td>
-              <td title={Object.entries(d.area_mm2).map(([k, v]) => `${k} ${v.toFixed(3)} mm²`).join(", ")}>{d.area_mm2.logic.toFixed(3)} mm² logic{Object.keys(d.area_mm2).length > 2 ? " + memories" : ""}</td>
-              <td>{pct(d.utilization)}</td><td>{pct(d.accuracy)}</td><td>{d.checked ? (d.checked.mismatches ? `${d.checked.mismatches} wrong` : <><Check className="rtl-ok" /> {d.checked.results_checked}</>) : "gate-level in the imprint level"}</td></tr>))}</tbody>
+              <td>{(d.area_mm2.total ?? 0).toFixed(3)} mm²<div className="row-sub">{Object.entries(d.area_mm2).filter(([k]) => k !== "total").map(([k, v]) => `${k} ${v.toFixed(3)}`).join(" · ")}</div></td>
+              <td>{pct(d.utilization)}</td><td>{pct(d.accuracy)}</td><td>{d.checked ? (d.checked.mismatches ? `${d.checked.mismatches} differ` : <><Check className="rtl-ok" /> {d.checked.results_checked}</>) : "gate-level in the imprint level"}</td></tr>))}</tbody>
         </table>
         <h3 className="arch-h">Energy differences (Welch, 95 %)</h3>
         <ul className="ac-welch">{r.welch_energy.map((w) => (
           <li key={w.a + w.b}>{w.b} − {w.a}: {w.diff != null ? si(w.diff, "J") : "–"}{w.ci95 != null ? ` ± ${si(w.ci95, "J")}` : ""} {w.clear ? "(clear difference)" : w.clear === false ? "(not clearly different)" : ""}</li>))}</ul>
         <p className="row-sub">{r.scope}</p>
-        <SaveToProject level="accelerator" label={`Compare: systolic vs vector core vs imprinted (${r.format})`} config={{ ...cfg }} results={r as unknown as Record<string, unknown>} />
+        <SaveToProject level="accelerator" label={`Compare: ${r.designs.length} designs (${r.format})`} config={{ ...cfg, designs }} results={r as unknown as Record<string, unknown>} />
       </>}
+    </section>
+  );
+}
+
+// ---------- Memories ----------
+
+function MemoriesTab() {
+  const [cat, setCat] = useState<Catalog | null>(null), [err, setErr] = useState("");
+  useEffect(() => { api.accelMemories().then((c) => setCat(c as Catalog)).catch((e) => setErr((e as Error).message)); }, []);
+  if (err) return <section className="cs-chip"><p className="error">{err}</p></section>;
+  if (!cat) return <section className="cs-chip"><p className="row-sub" role="status">Loading the memories (the first time runs the transistor-level SRAM simulation)…</p></section>;
+  return (
+    <section className="cs-chip">
+      <p className="page-sub">What chips here are built from. The process kit's SRAM macros are real blocks (layout, timing, leakage); their energy per access is OpenRAM's estimate
+        in the macro's liberty file. Blocky's own transistor simulation of an SRAM column is a cross-check: it covers only the bitline and sense amplifier, so it is a lower bound.</p>
+      {cat.macros.length === 0 ? <p className="row-sub">The sky130 SRAM macros aren't installed: rerun the installer (it adds sky130_sram_macros).</p> :
+        <table className="arch-table">
+          <thead><tr><th>Macro</th><th>Words × bits</th><th>Capacity</th><th>Energy per access</th><th>Per byte</th><th>Area</th><th>Per bit</th><th>Fastest clock</th><th>Leakage</th></tr></thead>
+          <tbody>{cat.macros.map((m) => (
+            <tr key={m.name}><td>{m.name.replace("sky130_sram_", "")}</td><td>{m.words} × {m.width_bits}</td><td>{si(m.bytes, "B")}</td><td>{si(m.access_pj * 1e-12, "J")}</td>
+              <td>{si(m.pj_per_byte * 1e-12, "J")}</td><td>{(m.area_um2 * 1e-6).toFixed(3)} mm²</td><td>{m.um2_per_bit.toFixed(1)} µm²</td><td>{si(1 / m.min_period_s, "Hz")}</td><td>{si(m.leakage_w, "W")}</td></tr>))}</tbody>
+        </table>}
+      <dl className="arch-dl ac-dl">
+        <dt>Blocky's transistor simulation (6T column)</dt><dd>{cat.transistor ? `${si(cat.transistor.pj_per_byte * 1e-12, "J")} per byte read, ${si(cat.transistor.read_path_s, "s")} read path, ${cat.transistor.cell_area_um2} µm² per cell` : "not available (needs ngspice and the sky130 models)"}</dd>
+        <dt>Textbook (45 nm)</dt><dd>{si(cat.textbook.pj_per_byte * 1e-12, "J")} per byte, {cat.textbook.um2_per_bit} µm² per bit (illustrative)</dd>
+        <dt>DRAM (always textbook)</dt><dd>{si(cat.dram_pj_per_byte * 1e-12, "J")} per byte</dd>
+      </dl>
+      <ul className="ac-welch">{Object.entries(cat.sources).map(([k, v]) => <li key={k}><b>{k}</b>: {v}</li>)}</ul>
+    </section>
+  );
+}
+
+/** A canvas Memory block built from the process kit's SRAM macros: its energy, bandwidth and area follow from them. */
+export function MacroPicker({ capacity, onApply }: { capacity: number; onApply: (x: Record<string, number | boolean | string>) => void }) {
+  const [cat, setCat] = useState<Catalog | null>(null), [err, setErr] = useState("");
+  const [pick, setPick] = useState(""), [bytes, setBytes] = useState(capacity);
+  useEffect(() => { api.accelMemories().then((c) => setCat(c as Catalog)).catch((e) => setErr((e as Error).message)); }, []);
+  if (err) return <p className="error">{err}</p>;
+  if (!cat) return <p className="row-sub" role="status">Loading the process kit's SRAM macros…</p>;
+  if (!cat.macros.length) return <p className="row-sub">The sky130 SRAM macros aren't installed: rerun the installer (it adds sky130_sram_macros).</p>;
+  const m = cat.macros.find((x) => x.name === pick) ?? cat.macros[cat.macros.length - 1];
+  const n = Math.max(1, Math.ceil(bytes / m.bytes));
+  const bw = n * (m.width_bits / 8) / m.min_period_s;  // every macro read at once, at its fastest clock
+  return (
+    <section className="cs-chip">
+      <p className="page-sub">This memory built from real blocks of SkyWater's process kit (OpenRAM): its energy per byte, bandwidth and area follow from the macros it takes.</p>
+      <div className="si-fields">
+        <label>Macro<select className="field select" value={m.name} onChange={(e) => setPick(e.target.value)}>
+          {cat.macros.map((x) => <option key={x.name} value={x.name}>{x.name.replace("sky130_sram_", "")} ({x.words} × {x.width_bits})</option>)}</select></label>
+        <label>Capacity (bytes)<input className="field" type="number" min={1} step="any" value={bytes} onChange={(e) => setBytes(Number(e.target.value))} /></label>
+      </div>
+      <dl className="arch-dl ac-dl">
+        <dt>Macros</dt><dd>{n.toLocaleString()} × {m.name}: {si(n * m.bytes, "B")}</dd>
+        <dt>Energy per byte · bandwidth</dt><dd>{si(m.pj_per_byte * 1e-12, "J")} · {si(bw, "B/s")} (all read at once, {si(1 / m.min_period_s, "Hz")})</dd>
+        <dt>Area · leakage</dt><dd>{(n * m.area_um2 * 1e-6).toFixed(2)} mm² · {si(n * m.leakage_w, "W")}</dd>
+      </dl>
+      <div className="flow-toolbar"><button className="btn" onClick={() => onApply({ capacity_bytes: n * m.bytes, bandwidth_Bps: bw, read_pj_per_byte: m.pj_per_byte,
+        write_pj_per_byte: m.pj_per_byte, on_chip: true, built_from: `${n} × ${m.name}`, area_mm2: n * m.area_um2 * 1e-6 })}>Use these numbers for this memory</button></div>
+      <p className="row-sub">{cat.sources.openram}</p>
     </section>
   );
 }

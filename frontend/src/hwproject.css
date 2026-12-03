@@ -378,3 +378,13 @@ span.arch-ok::before, span.arch-bad::before { content: none; }
 .ac-welch { margin: 4px 0 8px; padding-left: 18px; font-size: 14px; }
 .ac-dl { grid-template-columns: minmax(120px, 38%) 1fr; }
 .ac-dl dd { text-align: left; }
+.ac-own { margin: 8px 0; }
+.ac-own textarea { width: 100%; resize: vertical; }
+.ac-designs { display: grid; gap: 8px; margin: 10px 0; }
+.ac-design { display: flex; gap: 8px; align-items: flex-end; padding: 8px; border: 1px solid var(--hairline); border-radius: var(--r-item); }
+.ac-design .si-fields { flex: 1; }
+.ac-inline { display: inline-flex; gap: 6px; align-items: center; font-size: 13px; }
+.ac-inline .field { width: auto; }
+.ac-scroll { max-width: 100%; overflow-x: auto; }
+.si-results .arch-table, .ac-scroll .arch-table { min-width: 0; }
+.si-results { min-width: 0; }

@@ -13,7 +13,7 @@ import { si } from "./ArchLevel";
 import CircuitLevel from "./CircuitLevel";
 import LogicLevel from "./LogicLevel";
 import RtlLevel from "./RtlLevel";
-import AcceleratorLevel from "./AcceleratorLevel";
+import AcceleratorLevel, { MacroPicker } from "./AcceleratorLevel";
 import SchematicEditor, { Schematic } from "./SchematicEditor";
 import SiliconLevel from "./SiliconLevel";
 import "./hwproject.css";
@@ -93,8 +93,8 @@ export default function HardwareCanvas({ pid, designs, pro, onSaved }: { pid: nu
   const [dive, setDive] = useState<string | null>(null);
   const [arrayView, setArrayView] = useState<"schematic" | "cells" | "crossbar">("schematic");
   const [computeView, setComputeView] = useState<"synth" | "gates" | "accel">("synth");
-  const [memView, setMemView] = useState<"schematic" | "study">("schematic");
-  const [adcView, setAdcView] = useState<"schematic" | "study">("schematic");
+  const [memView, setMemView] = useState<"schematic" | "study" | "macros">("schematic");
+  const [adcView, setAdcView] = useState<"schematic" | "study" | "macros">("schematic");
   const [saveForm, setSaveForm] = useState<{ name: string; note: string; parent: number | null } | null>(null);
   const [msg, setMsg] = useState("");
   const [pending, setPending] = useState<{ from: { block: string; port: string }; x: number; y: number } | null>(null);
@@ -244,9 +244,11 @@ export default function HardwareCanvas({ pid, designs, pro, onSaved }: { pid: nu
             <div className="seg" role="tablist">
               <button role="tab" aria-selected={memView === "schematic"} className={memView === "schematic" ? "on" : ""} onClick={() => setMemView("schematic")}>Its schematic (edit it)</button>
               <button role="tab" aria-selected={memView === "study"} className={memView === "study" ? "on" : ""} onClick={() => setMemView("study")}>SRAM column study</button>
+              <button role="tab" aria-selected={memView === "macros"} className={memView === "macros" ? "on" : ""} onClick={() => setMemView("macros")}>Built from sky130 SRAM macros</button>
             </div>
             {memView === "schematic"
               ? <PartSchematic pro={pro} block={diveBlock} initial="sram" save={(s) => setParams(diveBlock.id, { schematic: s })} />
+              : memView === "macros" ? <MacroPicker capacity={Number((diveBlock.params as Record<string, unknown>).capacity_bytes) || 65536} onApply={(x) => setParams(diveBlock.id, x)} />
               : <SiliconLevel pro={pro} circuits={["sram", "inverter"]} target={diveBlock.label} onApply={(x) => setParams(diveBlock.id, x)} />}
           </>
         )}

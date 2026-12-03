@@ -99,7 +99,7 @@ def test_scale_uses_the_measured_tile(tmp_path, monkeypatch):
     (tmp_path / "accel" / "tile-systolic-ws-int8.json").write_text(json.dumps(tile))
     small = accel.scale({"rows": 64, "batch": 1, "model": "transformer", "sram_mb": 8, "dram_gbps": 50})
     batched = accel.scale({"rows": 64, "batch": 64, "model": "transformer", "sram_mb": 8, "dram_gbps": 50})
-    assert small["area_mm2"]["array (measured tile, scaled)"] == pytest.approx(64 * 64 * 2000e-6)
+    assert small["area_mm2"]["compute units (measured tile, scaled)"] == pytest.approx(64 * 64 * 2000e-6)
     assert not small["weights_resident"] and small["tokens_per_s"] > 0
     # Batching shares each weight fetch among many tokens: cheaper per token, and the array is busier.
     assert batched["energy_per_token_j"] < small["energy_per_token_j"] and batched["utilization"] > small["utilization"]
@@ -114,3 +114,87 @@ def test_layout_reports_power_for_each_switching_pattern():
     assert r["power_w"]["total"] == 3.001e-3 and r["power_sets_w"] == [2.001e-3, 1.01e-4]
     script = layout._script("t", True, 10.0, 40, False, {"a[0]": 0.5}, more=[{"a[0]": 0.1}, {"a[0]": 0.0}])
     assert script.count("report_power") == 3 and "-activity 0.1" in script
+
+
+def _fake_workload(M=7, K=10, H=9, N=5, wb=8, ab=8, seed=1):
+    r = random.Random(seed)
+    X = [[r.randrange(0, 2 ** ab) for _ in range(K)] for _ in range(M)]
+    W1 = [[r.randrange(-(2 ** (wb - 1)), 2 ** (wb - 1)) for _ in range(H)] for _ in range(K)]
+    W2 = [[r.randrange(-(2 ** (wb - 1)), 2 ** (wb - 1)) for _ in range(N)] for _ in range(H)]
+    net = {"shift": 6, "float_accuracy": None, "int_accuracy": None}
+    h = [[min(max(v, 0) >> 6, 2 ** ab - 1) for v in row] for row in accel._matmul(X, W1)]
+    pred = [max(range(N), key=lambda n, o=o: o[n]) for o in accel._matmul(h, W2)]
+    return lambda c: {"net": net, "X": X, "labels": pred, "int_pred": pred, "name": "random",
+                      "layers": [{"name": "hidden layer", "W": W1, "b": [0] * H, "post": "relu"},
+                                 {"name": "output layer", "W": W2, "b": [0] * N, "post": "argmax"}]}
+
+
+@needs_iverilog
+@pytest.mark.parametrize("source", ["openram", "textbook"])
+def test_near_memory_chip_runs_a_network_from_its_banks(monkeypatch, tmp_path, source):
+    if source == "openram" and not accel.memlib.macros():
+        pytest.skip("the sky130 SRAM macros are not installed")
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(accel, "workload", _fake_workload())
+    r = accel.run({"arch": "nmc", "banks": 3, "reuse": 2, "format": "int8", "mem_source": source})
+    assert r["rtl"]["ran"] and r["rtl"]["mismatches"] == 0 and r["rtl"]["results_checked"] == 7 * 9 + 7 * 5
+    assert r["rtl"]["matches_integer_model"] == 1.0 and all(L["exact"] for L in r["layers"])
+    # 3 banks share 9 columns: 3 each, in one group of 4 weights per 32-bit word; 2 input rows per pass.
+    assert r["layers"][0]["cycles"] == 4 * 1 * 10 + 1
+    assert r["memories"]["bank"]["source"] == source and r["area_mm2"]["total"] > 0
+
+
+@needs_iverilog
+def test_custom_unit_runs_and_is_checked(monkeypatch, tmp_path):
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(accel, "workload", _fake_workload(wb=4, ab=4))
+    c = accel.config_of({"format": "int4", "rows": 3, "cols": 2})
+    exact = accel.pe_template(c)
+    r = accel.run({"format": "int4", "rows": 3, "cols": 2, "pe_verilog": exact})
+    assert r["rtl"]["mismatches"] == 0 and r["config"]["pe_verilog"] == exact
+    # An approximate unit (drops each product's lowest bit): the run reports how many sums differ, it doesn't fail.
+    approx = exact.replace("$signed({1'b0, a_in}) * w_act", "(($signed({1'b0, a_in}) * w_act) >>> 1 <<< 1)")
+    r2 = accel.run({"format": "int4", "rows": 3, "cols": 2, "pe_verilog": approx})
+    assert r2["rtl"]["mismatches"] > 0
+    with pytest.raises(ValueError, match="module pe"):
+        accel.config_of({"pe_verilog": "module other(); endmodule"})
+    with pytest.raises(ValueError, match="system tasks"):
+        accel.config_of({"pe_verilog": "module pe(input a); initial $system(\"rm\"); endmodule"})
+
+
+def test_memories_from_the_process_kit():
+    ms = accel.memlib.macros()
+    if not ms:
+        pytest.skip("the sky130 SRAM macros are not installed")
+    m = ms["sky130_sram_2kbyte_1rw1r_32x512_8"]
+    assert m["bytes"] == 2048 and m["leakage_w"] > 0 and 1e-9 < m["min_period_s"] < 5e-9 and m["access_pj"] > 1
+    mem = accel.memlib.memory(16 * 1024, 64, "openram")
+    assert mem["parallel"] == 2 and mem["stacked"] == 4 and mem["capacity_bytes"] >= 16 * 1024
+    assert mem["area_um2"] == pytest.approx(8 * m["area_um2"])
+
+
+def test_weights_and_activations_stay_on_chip_when_they_fit(monkeypatch, tmp_path):
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(accel, "workload", _fake_workload())
+    big = accel.run({"rows": 4, "cols": 4, "weight_kb": 64, "act_kb": 64, "out_kb": 64, "rtl": False})
+    small = accel.run({"rows": 4, "cols": 4, "weight_kb": 0.0625, "act_kb": 0.0625, "out_kb": 64, "rtl": False})
+    assert big["weights_on_chip"] and not small["weights_on_chip"]
+    # With room on chip, only the network's input and its final scores cross DRAM: 7 x 10 bytes in, 7 x 5 x 4 out.
+    assert big["total"]["dram_bytes"] == 7 * 10 + 7 * 5 * 4
+    assert small["total"]["dram_bytes"] > big["total"]["dram_bytes"]
+    nmc = accel.run({"arch": "nmc", "banks": 2, "mem_source": "textbook", "rtl": False})
+    assert nmc["total"]["dram_bytes"] == 7 * 10 + 7 * 5 * 4
+
+
+@pytest.mark.parametrize("arch,key", [("nmc", "tile-nmc-lanes-int4.json"), ("vector", "tile-vcore-simd-int4.json")])
+def test_full_chip_of_every_architecture(tmp_path, monkeypatch, arch, key):
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    tile = {"key": key[5:-5], "kind": arch, "lanes": 8, "fmax_hz": 1e8, "area_per_pe_um2": 2500.0,
+            "pj_per_pe_cycle_active": {"mean": 2.0, "values": [2.0]}, "pj_per_pe_cycle_idle": 0.5}
+    (tmp_path / "accel").mkdir()
+    (tmp_path / "accel" / key).write_text(json.dumps(tile))
+    body = {"arch": arch, "format": "int4", "model": "transformer", "mem_source": "textbook", "banks": 256, "cores": 16}
+    one, many = accel.scale({**body, "batch": 1}), accel.scale({**body, "batch": 32, "reuse": 8})
+    assert one["tokens_per_s"] > 0 and many["tokens_per_s"] > one["tokens_per_s"]
+    if arch == "nmc":
+        assert one["weights_resident"] and "banks" in one["weights_where"]

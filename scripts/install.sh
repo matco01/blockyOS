@@ -58,13 +58,14 @@ python3 -c 'import sys; sys.exit(sys.version_info < (3, 12))' || {
 [[ -d "$PREFIX/venv" ]] || python3 -m venv "$PREFIX/venv"
 "$PREFIX/venv/bin/pip" install -q -r "$REPO_DIR/backend/requirements.txt"
 
-echo "==> SkyWater sky130 process kit (Chip Studio's silicon and synthesis levels; about 900 MB, skipped if offline)"
+echo "==> SkyWater sky130 process kit (Chip Studio's silicon, synthesis and accelerator levels; about 1 GB, skipped if offline)"
 # The primitive devices (sky130_fd_pr: transistor models for ngspice) and the high-density standard cells
-# (sky130_fd_sc_hd: liberty timing, cell models and layouts for Yosys). Pinned version, open (Apache 2.0).
+# (sky130_fd_sc_hd: liberty timing, cell models and layouts for Yosys), and the SRAM macros (sky130_sram_macros, OpenRAM:
+# real memories for chip experiments). Pinned version, open (Apache 2.0).
 SKY130_VERSION=c6d73a35f524070e85faff4a6a9eef49553ebc2b
-if [[ ! -f "$PREFIX/pdks/sky130A/libs.ref/sky130_fd_sc_hd/lib/sky130_fd_sc_hd__tt_025C_1v80.lib" ]]; then
+if [[ ! -d "$PREFIX/pdks/sky130A/libs.ref/sky130_sram_macros" ]]; then
   "$PREFIX/venv/bin/pip" install -q volare \
-    && "$PREFIX/venv/bin/volare" enable --pdk sky130 --pdk-root "$PREFIX/pdks" "$SKY130_VERSION" -l sky130_fd_pr -l sky130_fd_sc_hd >/dev/null \
+    && "$PREFIX/venv/bin/volare" enable --pdk sky130 --pdk-root "$PREFIX/pdks" "$SKY130_VERSION" -l sky130_fd_pr -l sky130_fd_sc_hd -l sky130_sram_macros >/dev/null \
     && chown -R blocky:blocky "$PREFIX/pdks" \
     || echo "    (sky130 not installed: the silicon level will say how to add it later)"
 fi

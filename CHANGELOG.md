@@ -7,6 +7,11 @@ with each release. Results are only comparable within one protocol version.
 ## [Unreleased]
 
 ### Added
+- **Chips from parts, with real memories.** The process kit's SRAM macros (OpenRAM: area, timing, leakage, energy per
+  access) as memories for any design, with Blocky's transistor-level SRAM as a cross-check; near-memory compute (SRAM
+  banks with lanes beside each, run with the macros' own Verilog models); your own Verilog unit in the systolic array;
+  full chips for every architecture; any designs compared under one rule; a Memories tab; canvas memories built from
+  macros; study kinds vary the architecture and the memory source. The installer adds `sky130_sram_macros`.
 - **Design and test an AI accelerator ASIC.** A systolic array (weight- or output-stationary, int4 or int8, buffers,
   DRAM bandwidth) generated as Verilog; a real trained model run through it cycle by cycle with stalls from a buffer and
   DRAM schedule, every result checked; one tile built for real (gate-level runs on real data, OpenROAD, power per input
