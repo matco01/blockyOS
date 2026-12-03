@@ -10,6 +10,7 @@ import { Check, Cpu, Loader2, Play, Plus, Trash2 } from "lucide-react";
 import { api, ArchPresets } from "./api";
 import { si } from "./ArchLevel";
 import { LayoutCanvas, Layout } from "./LayoutLevel";
+import { ProcessSelect, PROCESS_NOTE } from "./processpick";
 import { ProjectDesign, SaveToProject } from "./projectsave";
 
 type Stat = { mean: number | null; sd: number | null; n: number; ci95: number | null };
@@ -27,13 +28,13 @@ type RunResult = {
   seconds_per_inference?: number;
 };
 type Tile = {
-  key: string; kind: string; dataflow: string; format: string; rows: number | null; cols: number | null; lanes: number | null; units: number; custom_pe?: boolean | null;
+  key: string; kind: string; process?: string; dataflow: string; format: string; rows: number | null; cols: number | null; lanes: number | null; units: number; custom_pe?: boolean | null;
   fmax_hz: number; period_ns: number; cell_area_um2: number | null; area_per_pe_um2: number; synthesis: { cells: number };
   power_w: { batches: number[]; idle: number }; pj_per_pe_cycle_active: Stat; pj_per_pe_cycle_idle: number; pj_per_mac: Stat;
   check: { results_checked: number; mismatches: number; batches: number; inputs_per_batch: number }; worst_slack_ns: number | null;
   drc_violations: number | null; detail_routed: boolean | null; note: string | null; layout: Layout | null; verilog: string; method: string; power_method?: string | null;
 };
-type TileSummary = Pick<Tile, "key" | "kind" | "dataflow" | "format" | "rows" | "cols" | "lanes" | "fmax_hz" | "area_per_pe_um2" | "pj_per_mac">;
+type TileSummary = Pick<Tile, "key" | "kind" | "dataflow" | "format" | "rows" | "cols" | "lanes" | "fmax_hz" | "area_per_pe_um2" | "pj_per_mac" | "process">;
 type Scale = {
   arch: Arch; what: string; array: { units: number; format: string }; clock_hz: number; batch: number; context: number;
   model: { name: string; weights: number; weight_bytes: number }; weights_resident: boolean; weights_where: string; tokens_per_s: number; energy_per_token_j: number; power_w: number;
@@ -52,8 +53,9 @@ const SOURCES: [string, string][] = [["openram", "sky130 SRAM macros (OpenRAM)"]
 const pct = (x: number | null | undefined, d = 1) => (x == null ? "–" : `${(x * 100).toFixed(d)}%`);
 const stat = (s: Stat | undefined, unit: string) => (!s || s.mean == null ? "–" : `${si(s.mean, unit)}${s.ci95 != null ? ` ± ${si(s.ci95, unit)}` : ""}`);
 const pj = (s: Stat) => ({ ...s, mean: (s.mean ?? 0) * 1e-12, ci95: s.ci95 != null ? s.ci95 * 1e-12 : null });
-const tileName = (x: { kind: string; rows: number | null; cols: number | null; dataflow: string; lanes: number | null; format: string }) =>
-  `${x.kind === "systolic" ? `systolic ${x.rows}×${x.cols} ${x.dataflow.replace(/_pe.*/, " (own unit)")}` : x.kind === "nmc" ? `near-memory lanes (${x.lanes})` : `vector core ${x.lanes} lanes`} ${x.format}`;
+const tileName = (x: { kind: string; rows: number | null; cols: number | null; dataflow: string; lanes: number | null; format: string; process?: string }) =>
+  `${x.kind === "systolic" ? `systolic ${x.rows}×${x.cols} ${x.dataflow.replace(/_pe.*/, " (own unit)")}` : x.kind === "nmc" ? `near-memory lanes (${x.lanes})` : `vector core ${x.lanes} lanes`} ${x.format}${x.process === "asap7" ? " · ASAP7 7 nm" : " · sky130"}`;
+const sourcesFor = (proc: string) => (proc === "sky130" ? SOURCES : SOURCES.filter(([k]) => k === "textbook"));
 
 function useJob<T>(get: (id: number) => Promise<unknown>) {
   const [job, setJob] = useState<Job<T> | null>(null);
@@ -110,7 +112,7 @@ export default function AcceleratorLevel({ onApply, target }: { onApply?: (x: Re
 
 // ---------- 1. Design and run ----------
 
-const DESIGN0 = { rows: 8, cols: 8, lanes: 8, banks: 4, reuse: 2, bank_macros: 1, dataflow: "ws", format: "int8", mem_source: "openram",
+const DESIGN0 = { process: "sky130", rows: 8, cols: 8, lanes: 8, banks: 4, reuse: 2, bank_macros: 1, dataflow: "ws", format: "int8", mem_source: "openram",
   weight_kb: 16, act_kb: 16, out_kb: 16, dram_bytes_per_cycle: 8, workload: "digits", batch: 64 };
 
 function DesignTab() {
@@ -164,8 +166,9 @@ function DesignTab() {
           </>}
           <label>Number format<select className="field select" value={cfg.format} onChange={(e) => set("format", e.target.value)}>
             <option value="int8">int8 (8-bit weights and activations)</option><option value="int4">int4 (4-bit)</option></select></label>
+          <ProcessSelect value={cfg.process} onChange={(v) => setCfg({ ...cfg, process: v, mem_source: v === "sky130" ? cfg.mem_source : "textbook" })} />
           <label>Memories from<select className="field select" value={cfg.mem_source} onChange={(e) => set("mem_source", e.target.value)}>
-            {SOURCES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></label>
+            {sourcesFor(cfg.process).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></label>
           {arch !== "nmc" && <>
             {num("weight_kb", "Weight buffer (KB)", 0.0625, 1e6, "any")}{num("act_kb", "Activation buffer (KB)", 0.0625, 1e6, "any")}
             {num("out_kb", "Partial-sum buffer (KB)", 0.0625, 1e6, "any")}
@@ -190,6 +193,7 @@ function DesignTab() {
         </div>
         {(err || job?.error) && <p className="error" role="alert">{err || job?.error}</p>}
         <p className="row-sub">The network is trained at this format the first time (a minute), then cached. The language model needs WikiText-2 (downloaded with any quality test).</p>
+        {cfg.process === "asap7" && <p className="row-sub">{PROCESS_NOTE}</p>}
       </section>
       <section className="cs-chip si-results">
         {!r && <p className="row-sub">Press “Run the model on it”. The generated Verilog runs every cycle; small designs take seconds.</p>}
@@ -202,8 +206,8 @@ function DesignTab() {
 function RunView({ r }: { r: RunResult }) {
   const arch = (r.config.arch ?? "systolic") as Arch;
   const ok = r.rtl.ran && r.rtl.mismatches === 0;
-  const label = arch === "systolic" ? `Systolic ${r.config.rows}×${r.config.cols} ${r.config.dataflow}${r.config.pe_verilog ? " (own unit)" : ""}`
-    : arch === "vector" ? `Vector core ${r.config.lanes} lanes` : `Near-memory ${r.config.banks} banks × ${r.shape?.lanes} lanes`;
+  const label = (r.config.process === "asap7" ? "[ASAP7] " : "") + (arch === "systolic" ? `Systolic ${r.config.rows}×${r.config.cols} ${r.config.dataflow}${r.config.pe_verilog ? " (own unit)" : ""}`
+    : arch === "vector" ? `Vector core ${r.config.lanes} lanes` : `Near-memory ${r.config.banks} banks × ${r.shape?.lanes} lanes`);
   return (
     <>
       <div className="arch-big si-big">
@@ -261,7 +265,7 @@ function Timeline({ t }: { t: { layer: number; stall: number; compute: number }[
 // ---------- 2. Build a tile ----------
 
 function TileTab({ tiles, onBuilt }: { tiles: TileSummary[]; onBuilt: () => void }) {
-  const [cfg, setCfg] = useState({ kind: "systolic", rows: 4, lanes: 8, reuse: 2, dataflow: "ws", format: "int8", detailed: false });
+  const [cfg, setCfg] = useState({ kind: "systolic", process: "sky130", rows: 4, lanes: 8, reuse: 2, dataflow: "ws", format: "int8", detailed: false });
   const [job, setJob] = useJob<Tile>(api.accelJob);
   const [shown, setShown] = useState<Tile | null>(null);
   const [err, setErr] = useState("");
@@ -282,6 +286,7 @@ function TileTab({ tiles, onBuilt }: { tiles: TileSummary[]; onBuilt: () => void
           <label>What to build<select className="field select" value={cfg.kind} onChange={(e) => setCfg({ ...cfg, kind: e.target.value })}>
             <option value="systolic">A tile of the systolic array</option><option value="vcore">The GPU-like vector core</option>
             <option value="nmc">The lanes beside one near-memory bank</option></select></label>
+          <ProcessSelect value={cfg.process} onChange={(v) => setCfg({ ...cfg, process: v })} />
           {cfg.kind === "systolic" && <>{n("rows", "Tile size (units per side)", 2, 8)}
             <label>How data flows<select className="field select" value={cfg.dataflow} onChange={(e) => setCfg({ ...cfg, dataflow: e.target.value })}>
               <option value="ws">Weight-stationary</option><option value="os">Output-stationary</option></select></label></>}
@@ -337,7 +342,7 @@ function TileTab({ tiles, onBuilt }: { tiles: TileSummary[]; onBuilt: () => void
 
 function ChipTab({ tiles, onApply }: { tiles: TileSummary[]; onApply?: (x: Record<string, number>) => void }) {
   const [arch, setArch] = useState<Arch>("systolic");
-  const [cfg, setCfg] = useState({ tile: "", rows: 128, banks: 1024, reuse: 2, bank_macros: 1, cores: 64, lanes: 16, sram_mb: 8, buffer_kb: 512,
+  const [cfg, setCfg] = useState({ process: "sky130", tile: "", rows: 128, banks: 1024, reuse: 2, bank_macros: 1, cores: 64, lanes: 16, sram_mb: 8, buffer_kb: 512,
     dram_gbps: 100, model: "transformer", batch: 1, context: 2048, clock_mhz: 0, mem_source: "openram" });
   const [presets, setPresets] = useState<ArchPresets | null>(null);
   const [res, setRes] = useState<Scale | null>(null);
@@ -345,14 +350,14 @@ function ChipTab({ tiles, onApply }: { tiles: TileSummary[]; onApply?: (x: Recor
   const addDesign = useContext(ProjectDesign);
   useEffect(() => { api.archPresets().then(setPresets).catch(() => {}); }, []);
   const kind = arch === "vector" ? "vcore" : arch;
-  const mine = tiles.filter((t) => t.kind === kind);
+  const mine = tiles.filter((t) => t.kind === kind && (t.process ?? "sky130") === cfg.process);
   const tileKey = mine.some((t) => t.key === cfg.tile) ? cfg.tile : mine[0]?.key ?? "";
   const tile = mine.find((t) => t.key === tileKey);
   const run = async () => {
     if (!tile) return;
     setBusy(true); setErr(""); setSaved(false);
     try {
-      setRes(await api.accelScale({ arch, format: tile.format, mem_source: cfg.mem_source, dram_gbps: cfg.dram_gbps, model: cfg.model, batch: cfg.batch, context: cfg.context,
+      setRes(await api.accelScale({ arch, process: cfg.process, format: tile.format, mem_source: cfg.process === "sky130" ? cfg.mem_source : "textbook", dram_gbps: cfg.dram_gbps, model: cfg.model, batch: cfg.batch, context: cfg.context,
         ...(cfg.clock_mhz ? { clock_hz: cfg.clock_mhz * 1e6 } : {}),
         ...(arch === "systolic" ? { dataflow: tile.dataflow.replace(/_pe.*/, ""), rows: cfg.rows, cols: cfg.rows, sram_mb: cfg.sram_mb, buffer_kb: cfg.buffer_kb } : {}),
         ...(arch === "nmc" ? { banks: cfg.banks, reuse: cfg.reuse, bank_macros: cfg.bank_macros, buffer_kb: cfg.buffer_kb } : {}),
@@ -366,15 +371,16 @@ function ChipTab({ tiles, onApply }: { tiles: TileSummary[]; onApply?: (x: Recor
     <div className="si-grid">
       <section className="cs-chip">
         <Seg value={arch} onChange={(a) => { setArch(a); setRes(null); }} options={ARCHS} />
-        {!tile ? <p className="row-sub">Build a {arch === "systolic" ? "systolic" : arch === "nmc" ? "near-memory lanes" : "vector core"} tile first (step 2): the full chip is that tile, measured, repeated.</p> : <>
+        <div className="si-fields"><ProcessSelect value={cfg.process} onChange={(v) => { setCfg({ ...cfg, process: v, tile: "" }); setRes(null); }} /></div>
+        {!tile ? <p className="row-sub">Build a {arch === "systolic" ? "systolic" : arch === "nmc" ? "near-memory lanes" : "vector core"} tile on {cfg.process === "asap7" ? "ASAP7" : "sky130"} first (step 2): the full chip is that tile, measured, repeated.</p> : <>
           <div className="si-fields">
             <label>Measured tile<select className="field select" value={tileKey} onChange={(e) => setCfg({ ...cfg, tile: e.target.value })}>
               {mine.map((t) => <option key={t.key} value={t.key}>{tileName(t)} ({si(t.fmax_hz, "Hz")})</option>)}</select></label>
             {arch === "systolic" && <>{n("rows", "Array side (units)", 4, 1024)}{n("sram_mb", "On-chip SRAM (MB)", 0.01, 4096)}{n("buffer_kb", "Of which activation and sum buffers (KB each)", 1, 1e6)}</>}
             {arch === "nmc" && <>{n("banks", "Banks (weights spread over them)", 1, 1000000)}{n("reuse", "Tokens sharing each weight read", 1, 64)}{n("bank_macros", "Macros side by side per bank", 1, 8)}{n("buffer_kb", "Activation memory (KB)", 1, 1e6)}</>}
             {arch === "vector" && <>{n("cores", "Cores", 1, 100000)}{n("lanes", "Lanes per core", 1, 64)}{n("sram_mb", "On-chip SRAM (MB)", 0.01, 4096)}</>}
-            <label>Memories from<select className="field select" value={cfg.mem_source} onChange={(e) => setCfg({ ...cfg, mem_source: e.target.value })}>
-              {SOURCES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></label>
+            <label>Memories from<select className="field select" value={cfg.process === "sky130" ? cfg.mem_source : "textbook"} onChange={(e) => setCfg({ ...cfg, mem_source: e.target.value })}>
+              {sourcesFor(cfg.process).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></label>
             {n("clock_mhz", "Clock (MHz, 0 = the tile's and memory's)", 0, 5000)}
             {n("dram_gbps", "DRAM bandwidth (GB/s)", 1, 100000)}
             <label>Model<select className="field select" value={cfg.model} onChange={(e) => setCfg({ ...cfg, model: e.target.value })}>
@@ -420,7 +426,7 @@ function ChipTab({ tiles, onApply }: { tiles: TileSummary[]; onApply?: (x: Recor
 
 // ---------- 4. Compare ----------
 
-type CDesign = { arch: Arch | "imprint"; rows?: number; dataflow?: string; lanes?: number; banks?: number; reuse?: number; mem_source?: string; weight_kb?: number; act_kb?: number; out_kb?: number };
+type CDesign = { arch: Arch | "imprint"; process?: string; rows?: number; dataflow?: string; lanes?: number; banks?: number; reuse?: number; mem_source?: string; weight_kb?: number; act_kb?: number; out_kb?: number };
 const COMPARE0: CDesign[] = [
   { arch: "systolic", rows: 8, dataflow: "ws", mem_source: "openram", weight_kb: 2, act_kb: 2, out_kb: 2 },
   { arch: "vector", lanes: 64, mem_source: "openram", weight_kb: 2, act_kb: 2, out_kb: 2 },
@@ -459,8 +465,9 @@ function CompareTab() {
                 <label>Dataflow<select className="field select" value={d.dataflow ?? "ws"} onChange={(e) => upd(i, { dataflow: e.target.value })}><option value="ws">weight-stationary</option><option value="os">output-stationary</option></select></label></>}
               {d.arch === "vector" && small(i, "lanes", "Lanes", 2, 64)}
               {d.arch === "nmc" && <>{small(i, "banks", "Banks", 1, 64)}{small(i, "reuse", "Rows per read", 1, 16)}</>}
-              {d.arch !== "imprint" && <label>Memories<select className="field select" value={d.mem_source ?? "openram"} onChange={(e) => upd(i, { mem_source: e.target.value })}>
-                {SOURCES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></label>}
+              <ProcessSelect value={d.process ?? "sky130"} onChange={(v) => upd(i, { process: v, ...(v !== "sky130" ? { mem_source: "textbook" } : {}) })} />
+              {d.arch !== "imprint" && <label>Memories<select className="field select" value={(d.process ?? "sky130") === "sky130" ? d.mem_source ?? "openram" : "textbook"} onChange={(e) => upd(i, { mem_source: e.target.value })}>
+                {sourcesFor(d.process ?? "sky130").map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></label>}
             </div>
             <button className="icon-btn danger" title="Remove this design" disabled={designs.length <= 1} onClick={() => setDesigns(designs.filter((_, k) => k !== i))}><Trash2 /></button>
           </div>))}

@@ -17,10 +17,19 @@ def accel_tiles():
 @router.get("/api/accel/tiles/{key}")
 def accel_tile(key: str):
     parts = key.split("-")
-    t = accel.tile_cached(*parts) if len(parts) == 3 and all(p.replace("_", "").isalnum() for p in parts) else None
+    ok = len(parts) in (3, 4) and all(p.replace("_", "").isalnum() for p in parts)
+    t = accel.tile_cached(*parts) if ok else None
     if not t:
         raise HTTPException(404, "No such tile built")
     return t
+
+
+@router.get("/api/accel/processes")
+def accel_processes():
+    """The processes chips can be built on (sky130, the real 130 nm process; ASAP7, the predictive 7 nm FinFET kit) and
+    whether each is installed."""
+    from .. import process
+    return process.catalog()
 
 
 @router.get("/api/accel/memories")

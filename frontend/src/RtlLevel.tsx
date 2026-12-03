@@ -8,6 +8,7 @@ import { Check, Cpu, Loader2, Play, X } from "lucide-react";
 import { api } from "./api";
 import { si } from "./ArchLevel";
 import ImprintLevel from "./ImprintLevel";
+import { ProcessSelect } from "./processpick";
 import LayoutLevel from "./LayoutLevel";
 
 type Kind = "multiplier" | "mac" | "dot_programmable" | "compare" | "imprint" | "layout" | "custom";
@@ -44,6 +45,7 @@ export default function RtlLevel({ pro, onApply, target }: {
   const [weights, setWeights] = useState("");
   const [verilog, setVerilog] = useState("module adder(input [7:0] a, input [7:0] b, output [8:0] y);\n  assign y = a + b;\nendmodule\n");
   const [top, setTop] = useState("adder");
+  const [proc, setProc] = useState("sky130");
   const [res, setRes] = useState<Synth | null>(null), [cmp, setCmp] = useState<Compare | null>(null);
   const [busy, setBusy] = useState(false), [err, setErr] = useState("");
   const [budget, setBudget] = useState(1), [applied, setApplied] = useState(false);
@@ -51,7 +53,7 @@ export default function RtlLevel({ pro, onApply, target }: {
 
   const body = () => {
     const w = weights.trim() ? weights.split(/[\s,]+/).filter(Boolean).map(Number) : undefined;
-    return kind === "custom" ? { kind, verilog, top } : { kind, bits, inputs, seed, ...(w ? { weights: w } : {}) };
+    return kind === "custom" ? { kind, verilog, top, process: proc } : { kind, bits, inputs, seed, process: proc, ...(w ? { weights: w } : {}) };
   };
   const run = async () => {
     setBusy(true); setErr(""); setRes(null); setCmp(null); setApplied(false);
@@ -91,11 +93,13 @@ export default function RtlLevel({ pro, onApply, target }: {
         <section className="cs-chip">
           {kind === "custom" ? (
             <div className="si-fields" style={{ gridTemplateColumns: "1fr" }}>
+              <ProcessSelect value={proc} onChange={setProc} />
               <label>Top module<input className="field" value={top} onChange={(e) => setTop(e.target.value)} /></label>
               <label>Verilog<textarea className="field hwp-json" style={{ minHeight: 220 }} spellCheck={false} value={verilog} onChange={(e) => setVerilog(e.target.value)} /></label>
             </div>
           ) : (
             <div className="si-fields">
+              <ProcessSelect value={proc} onChange={setProc} />
               <label>Bits per number<input className="field" type="number" min={2} max={16} value={bits} onChange={(e) => setBits(Number(e.target.value))} /></label>
               {(kind === "dot_programmable" || kind === "compare") && <>
                 <label>Inputs<input className="field" type="number" min={1} max={64} value={inputs} onChange={(e) => setInputs(Number(e.target.value))} /></label>

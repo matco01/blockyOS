@@ -145,12 +145,11 @@ def verilog_programmable(net: dict) -> str:
 
 # ---------- The imprinted chip, run at gate level ----------
 
-def _simulate(d: str, netlist: str, tb: list[str]) -> None:
-    vdir = rtl._lib_dir() / "verilog"
-    models = [str(vdir / "primitives.v"), str(vdir / f"{rtl.LIB}.v")]
+def _simulate(d: str, netlist: str, tb: list[str], process: str = "sky130") -> None:
+    models, defines = rtl.sim_models(process)
     Path(d, "netlist.v").write_text(netlist)
     Path(d, "tb.v").write_text("\n".join(tb))
-    p = rtl._run(["iverilog", "-g2012", "-DFUNCTIONAL", "-DUNIT_DELAY=#0", "-o", "sim", "tb.v", "netlist.v", *models], d, timeout=1800)
+    p = rtl._run(["iverilog", "-g2012", *defines, "-o", "sim", "tb.v", "netlist.v", *models], d, timeout=1800)
     if p.returncode:
         raise RuntimeError("Icarus Verilog couldn't compile the chip: " + (p.stderr or p.stdout)[-400:])
     rtl._run(["vvp", "-n", "sim"], d, timeout=3600)
@@ -161,7 +160,7 @@ def _read(d: str, name: str) -> list[int]:
     return [int(v) if v.isdigit() else -1 for v in f.read_text().split()] if f.is_file() else []
 
 
-def _run_chip(net: dict, netlist: str, d: str, vcd_period_ns: float | None = None) -> list[int]:
+def _run_chip(net: dict, netlist: str, d: str, vcd_period_ns: float | None = None, process: str = "sky130") -> list[int]:
     """Simulates the synthesized gates of the imprinted chip on every test input; returns its predicted classes.
     With `vcd_period_ns`, one input per that period and every net's switching written to activity.vcd (for power)."""
     _, _, cb = _sizes(net)
@@ -186,15 +185,15 @@ def _run_chip(net: dict, netlist: str, d: str, vcd_period_ns: float | None = Non
           *(['    $dumpfile("activity.vcd");', "    $dumpvars(0, tb.dut);"] if vcd_period_ns else []),
           f"    for (n = 0; n < {len(rows)}; n = n + 1) begin", *load, f'      #{vcd_period_ns or 1} $fdisplay(f, "%0d", cls);', "    end",
           "    $fclose(f);", "    $finish;", "  end", "endmodule"]
-    _simulate(d, netlist, tb)
+    _simulate(d, netlist, tb, process)
     return _read(d, "pred.txt")
 
 
-def activity_vcd(net: dict, netlist: str, period_ns: float, inputs: int = 60) -> str:
+def activity_vcd(net: dict, netlist: str, period_ns: float, inputs: int = 60, process: str = "sky130") -> str:
     """The chip's switching on its first test inputs, one inference per clock period: what power is computed from."""
     k = "test_ctx" if net.get("kind") == "lm" else "test_x"
     with tempfile.TemporaryDirectory(prefix="blocky-vcd-") as d:
-        _run_chip({**net, k: net[k][:inputs]}, netlist, d, vcd_period_ns=period_ns)
+        _run_chip({**net, k: net[k][:inputs]}, netlist, d, vcd_period_ns=period_ns, process=process)
         f = Path(d, "activity.vcd")
         return f.read_text() if f.is_file() else ""
 

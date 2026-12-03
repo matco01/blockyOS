@@ -70,6 +70,32 @@ if [[ ! -d "$PREFIX/pdks/sky130A/libs.ref/sky130_sram_macros" ]]; then
     || echo "    (sky130 not installed: the silicon level will say how to add it later)"
 fi
 
+echo "==> ASAP7 7 nm FinFET predictive kit (Chip Studio at 7 nm; about 50 MB, skipped if offline)"
+# Arizona State University and Arm's predictive process (BSD): cell libraries (regular threshold, typical corner), cell and
+# technology layouts and flow settings from the OpenROAD flow scripts, cell Verilog models from ASU's cell repository.
+# Pinned commits.
+ASAP7_ORFS=58710a4b342a6f8b3e4b1a87b51def0e2121bcc6
+ASAP7_CELLS=97f13d43256d3c43e76688d90e6d4f708669351c
+A7="$PREFIX/pdks/asap7"
+if [[ ! -f "$A7/lib/asap7sc7p5t_SEQ_RVT_TT_nldm_220123.lib" ]]; then
+  ( set -e
+    mkdir -p "$A7/lef" "$A7/lib" "$A7/verilog" "$A7/openroad/pdn"
+    P="https://raw.githubusercontent.com/The-OpenROAD-Project/OpenROAD-flow-scripts/$ASAP7_ORFS/flow/platforms/asap7"
+    C="https://raw.githubusercontent.com/The-OpenROAD-Project/asap7sc7p5t_28/$ASAP7_CELLS"
+    for f in lef/asap7_tech_1x_201209.lef lef/asap7sc7p5t_28_R_1x_220121a.lef              lib/NLDM/asap7sc7p5t_AO_RVT_TT_nldm_211120.lib.gz lib/NLDM/asap7sc7p5t_INVBUF_RVT_TT_nldm_220122.lib.gz              lib/NLDM/asap7sc7p5t_OA_RVT_TT_nldm_211120.lib.gz lib/NLDM/asap7sc7p5t_SIMPLE_RVT_TT_nldm_211120.lib.gz              lib/NLDM/asap7sc7p5t_SEQ_RVT_TT_nldm_220123.lib openRoad/make_tracks.tcl openRoad/tapcell.tcl              openRoad/pdn/grid_strategy-M1-M2-M5-M6.tcl openRoad/pdn/global_connect.tcl setRC.tcl README.md; do
+      out="$A7/$(echo "$f" | sed 's#^lib/NLDM/#lib/#; s#^openRoad/#openroad/#')"
+      curl -fsSL -o "$out" "$P/$f"
+    done
+    for g in AO_RVT_TT_201020 INVBUF_RVT_TT_201020 OA_RVT_TT_201020 SIMPLE_RVT_TT_201020 SEQ_RVT_TT_220101; do
+      curl -fsSL -o "$A7/verilog/asap7sc7p5t_$g.v" "$C/Verilog/asap7sc7p5t_$g.v"
+    done
+    curl -fsSL -o "$A7/LICENSE" "$C/LICENSE"
+    echo "orfs $ASAP7_ORFS cells $ASAP7_CELLS" > "$A7/VERSION"
+    gunzip -f "$A7"/lib/*.gz
+    chown -R blocky:blocky "$A7"
+  ) || echo "    (ASAP7 not installed: Chip Studio works at 130 nm; rerun the installer to add 7 nm)"
+fi
+
 echo "==> OpenROAD (Chip Studio's real layouts; skipped if offline)"
 # Not packaged for Ubuntu, and its prebuilt releases target older versions: the conda-eda build (litex-hub), installed
 # with micromamba into its own folder, apart from the system.

@@ -7,6 +7,10 @@ with each release. Results are only comparable within one protocol version.
 ## [Unreleased]
 
 ### Added
+- **A 7 nm process: ASAP7.** The predictive 7 nm FinFET kit (Arizona State University and Arm) as a second process for
+  synthesis, layout, gate-level simulation and every accelerator architecture; tiles measured on both processes; the
+  same design compared across them. The installer adds the kit (about 50 MB, pinned commits). 7 nm memories use
+  textbook values until they are measured.
 - **Chips from parts, with real memories.** The process kit's SRAM macros (OpenRAM: area, timing, leakage, energy per
   access) as memories for any design, with Blocky's transistor-level SRAM as a cross-check; near-memory compute (SRAM
   banks with lanes beside each, run with the macros' own Verilog models); your own Verilog unit in the systolic array;

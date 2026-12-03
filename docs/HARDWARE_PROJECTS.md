@@ -616,6 +616,42 @@ First results (int4, sky130):
   130 nm process (a wafer's worth), against 1,139 mm². At batch 64 the two are close (486 and 485 tokens/s, 46 and
   34 mJ per token): batching is what makes streaming weights affordable.
 
+## Stage 9: a modern process, ASAP7 7 nm (built)
+
+Real 2 nm, 3 nm or 5 nm data (transistor models, cell libraries, SRAM) is under NDA with the foundries; shrinking
+sky130 wouldn't give it (different transistors: planar, then FinFET, then nanosheets; wires that stop scaling; a
+voltage that barely drops), and projections from published factors would be estimates, not measurements. So the second
+process is **ASAP7** (`backend/app/process.py`): Arizona State University and Arm's predictive 7 nm FinFET kit, open
+(BSD) and widely used in research. Not a real fab, but physically modelled: FinFET devices, 7 nm design rules, nine
+metal layers with their resistance and capacitance, 0.7 V. Its cells (regular threshold, typical corner) and flow
+settings come from the OpenROAD flow scripts, its Verilog models from ASU's cell repository, at pinned commits; the
+installer puts them in `<prefix>/pdks/asap7` (about 50 MB).
+
+- Synthesis, layout, gate-level simulation and the accelerator level take a `process` (sky130 or asap7); tiles are
+  cached per process; a comparison can put the same design on both. ASAP7's five liberty files are merged into one for
+  Yosys and ABC; its time unit is the picosecond (clock periods and slack converted); its flip-flop models read
+  `delayed_` copies of their pins that only a timing checker drives, so Icarus gets a copy wired to the pins (logic
+  unchanged), and every design is still checked at gate level.
+- Detailed routing on ASAP7 works for small blocks (a 4-bit multiplier: 0 design-rule violations, an 8.6 µm die) but
+  this 2022 OpenROAD's router can't reach some pins on larger ones, so ASAP7 tiles use global routing (as tiles do by
+  default on sky130 too) and ASAP7 detailed routing is marked experimental.
+- **Memories at 7 nm are not measured yet**: the SRAM macros and Blocky's transistor-level SRAM are sky130 only, so
+  ASAP7 designs use the textbook SRAM values (and textbook SRAM area, far coarser than a real 7 nm SRAM), named as such.
+
+First results (int4, every result from the gates checked):
+
+| Tile | sky130 | ASAP7 |
+|---|---|---|
+| Systolic unit (4 × 4 tile) | 329 MHz, 1,441 µm², 1.95 ± 0.02 pJ per multiply-add | 1.83 GHz, 22.9 µm², 0.064 ± 0.001 pJ |
+| Near-memory lane | 103 MHz, 2,558 µm², 2.38 pJ | 454 MHz, 45.8 µm², 0.099 pJ |
+| Vector core lane | 58 MHz, 10,386 µm², 18.1 pJ | 519 MHz, 182 µm², 0.54 pJ |
+
+An 8-bit MAC: 6,419 µm² and 2.41 ns on sky130 against 139 µm² and 0.51 ns on ASAP7 (synthesis); laid out, 1.41 GHz.
+The imprinted digit reader: 0.157 nJ per digit in 0.128 mm² on sky130, 0.0073 nJ in 0.002 mm² at 233 million digits per
+second on ASAP7. **At 7 nm the arithmetic almost disappears from the energy**: the systolic array's own share of a digit
+falls from 2.7 to 0.09 nJ, and on a 1.3B-class transformer the full chip's compute energy per token falls 30×, while
+memory (still textbook values) is now nearly all of it. Measuring 7 nm memory is the next step.
+
 ## Papers that seed the Papers tab
 
 | Paper | Question it answers here |

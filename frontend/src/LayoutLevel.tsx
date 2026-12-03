@@ -7,6 +7,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Loader2, Maximize, Play } from "lucide-react";
 import { api } from "./api";
 import { si } from "./ArchLevel";
+import { ProcessSelect } from "./processpick";
 import { SaveToProject } from "./projectsave";
 
 export type Layout = { die_um: number[]; cells: [number, number, number, number, string][]; cells_total: number; segments: [string, number, number, number, number][];
@@ -24,13 +25,15 @@ const DESIGNS: { id: string; label: string; body: Record<string, unknown>; note?
   { id: "lm", label: "Imprinted language model (power from real text)", body: { source: "imprint", model: "lm", hidden: 64, ctx: 3 }, note: "large: an hour or more" },
 ];
 // Conventional layer colours (as in layout viewers), not data series.
-const LAYER_COLOR: Record<string, string> = { li1: "#9b59b6", met1: "#3a7bd5", met2: "#d9534f", met3: "#2e9e5b", met4: "#d4a017", met5: "#17a2b8" };
+const LAYER_COLOR: Record<string, string> = { li1: "#9b59b6", met1: "#3a7bd5", met2: "#d9534f", met3: "#2e9e5b", met4: "#d4a017", met5: "#17a2b8",
+  M1: "#3a7bd5", M2: "#d9534f", M3: "#2e9e5b", M4: "#d4a017", M5: "#17a2b8", M6: "#9b59b6", M7: "#e67e22", M8: "#7f8c8d", M9: "#34495e" };
 
 export default function LayoutLevel() {
   const [status, setStatus] = useState<{ ready: boolean; version: string | null; install: string | null } | null>(null);
   const [pick, setPick] = useState("mac");
   const [detailed, setDetailed] = useState(true);
   const [period, setPeriod] = useState("");
+  const [proc, setProc] = useState("sky130");
   const [job, setJob] = useState<Job | null>(null);
   const [err, setErr] = useState("");
   useEffect(() => {
@@ -48,7 +51,7 @@ export default function LayoutLevel() {
   const start = async () => {
     setErr("");
     try {
-      const { id } = await api.layoutRun({ ...d.body, detailed, ...(period ? { period_ns: Number(period) } : {}) });
+      const { id } = await api.layoutRun({ ...d.body, detailed, process: proc, ...(period ? { period_ns: Number(period) } : {}) });
       setJob({ id, status: "running", step: "synthesizing", result: null, error: null });
     } catch (e) { setErr((e as Error).message); }
   };
@@ -69,6 +72,7 @@ export default function LayoutLevel() {
           <div className="si-fields" style={{ gridTemplateColumns: "1fr" }}>
             <label>Design<select className="field select" value={pick} onChange={(e) => setPick(e.target.value)}>
               {DESIGNS.map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}</select></label>
+            <ProcessSelect value={proc} onChange={setProc} />
             <label>Clock period (ns, empty = from synthesis)<input className="field" type="number" min={0.5} step="any" value={period} onChange={(e) => setPeriod(e.target.value)} /></label>
             <label className="si-check"><input type="checkbox" checked={detailed} onChange={(e) => setDetailed(e.target.checked)} />Detailed routing with real metal and a design-rule check (slower)</label>
           </div>
@@ -77,7 +81,7 @@ export default function LayoutLevel() {
             {job?.status === "running" && <span className="row-sub" role="status">{job.step}{d.note ? ` (${d.note})` : ""}…</span>}
           </div>
           {(err || job?.error) && <p className="error" role="alert">{err || job?.error}</p>}
-          {status?.version && <p className="row-sub">OpenROAD {status.version.slice(0, 12)}, sky130_fd_sc_hd, typical corner.</p>}
+          {status?.version && <p className="row-sub">OpenROAD {status.version.slice(0, 12)}, {proc === "asap7" ? "asap7sc7p5t (RVT, typical corner, 0.7 V); detailed routing on ASAP7 is experimental with this OpenROAD version" : "sky130_fd_sc_hd, typical corner"}.</p>}
         </section>
         <section className="cs-chip si-results">
           {!r && <p className="row-sub">Pick a design and press “Lay it out”. Small blocks take a few minutes.</p>}

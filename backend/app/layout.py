@@ -16,6 +16,9 @@ import tempfile
 from pathlib import Path
 
 from . import config, rtl
+from . import process as processes
+
+NL = chr(10)
 
 MAX_CELLS_DRAWN = 40_000
 MAX_SEGMENTS_DRAWN = 80_000
@@ -38,7 +41,7 @@ def status() -> dict:
             version = subprocess.run([o, "-version"], capture_output=True, text=True, timeout=30).stdout.strip().splitlines()[0]
         except (OSError, IndexError, subprocess.SubprocessError):
             version = None
-    return {"openroad": o, "version": version, "ready": bool(o and rtl.status()["ready"]),
+    return {"openroad": o, "version": version, "ready": bool(o and rtl.status()["ready"]), "processes": processes.catalog(),
             "install": None if o else "OpenROAD from conda-eda: micromamba create -p <prefix>/eda -c litex-hub -c conda-forge openroad"}
 
 
@@ -103,39 +106,30 @@ def input_activity(vcd: str, period_ns: float, ports: set[str] | None = None) ->
 
 
 def _script(top: str, clocked: bool, period_ns: float, util: float, detailed: bool, activity: dict | None = None,
-            threads: int = 0, more: list[dict] | None = None, per_cell: bool = False) -> str:
-    """The OpenROAD flow. Power: from input activity propagated through the logic (`activity`, `more`), or, with
-    `per_cell`, every cell's power at activity 0 and at 1 (for `measured_power`)."""
-    r = _ref()
-    tlef, lef, lib = r / "techlef" / "sky130_fd_sc_hd__nom.tlef", r / "lef" / "sky130_fd_sc_hd.lef", r / "lib" / rtl.CORNER_LIB
-    clock = ([f"create_clock -name clk -period {period_ns} [get_ports clk]"] if clocked else
-             [f"create_clock -name vclk -period {period_ns}", "set_input_delay 0 -clock vclk [all_inputs]",
+            threads: int = 0, more: list[dict] | None = None, per_cell: bool = False, process: str = "sky130") -> str:
+    """The OpenROAD flow for the process's cells. Power: from input activity propagated through the logic (`activity`,
+    `more`), or, with `per_cell`, every cell's power at activity 0 and at 1 (for `measured_power`)."""
+    pr = processes.get(process)
+    per = period_ns / pr["time_unit_ns"]  # in the liberty's time unit (ns for sky130, ps for ASAP7)
+    clock = ([f"create_clock -name clk -period {per:g} [get_ports clk]"] if clocked else
+             [f"create_clock -name vclk -period {per:g}", "set_input_delay 0 -clock vclk [all_inputs]",
               "set_output_delay 0 -clock vclk [all_outputs]"])
-    cts = (["clock_tree_synthesis -root_buf sky130_fd_sc_hd__clkbuf_16 -buf_list sky130_fd_sc_hd__clkbuf_4",
-            "set_propagated_clock [all_clocks]", "detailed_placement"] if clocked else [])
-    return "\n".join([
+    cts = ([pr["cts"], "set_propagated_clock [all_clocks]", "detailed_placement"] if clocked else [])
+    return NL.join([
         f"set_thread_count {threads or max(1, (os.cpu_count() or 2) - 2)}",
-        f"read_lef {tlef}", f"read_lef {lef}", f"read_liberty {lib}", "read_verilog netlist.v", f"link_design {top}",
+        f"read_lef {pr['tech_lef']}", f"read_lef {pr['cell_lef']}", *[f"read_liberty {lb}" for lb in pr["liberties"]],
+        "read_verilog netlist.v", f"link_design {top}",
         *clock,
-        f"initialize_floorplan -utilization {util} -aspect_ratio 1 -core_space 5 -site unithd",
-        "make_tracks",
-        "tapcell -distance 14 -tapcell_master sky130_fd_sc_hd__tapvpwrvgnd_1",
-        "place_pins -hor_layers met3 -ver_layers met2",
-        "add_global_connection -net VPWR -pin_pattern {^VPWR$} -power",
-        "add_global_connection -net VPWR -pin_pattern {^VPB$}",
-        "add_global_connection -net VGND -pin_pattern {^VGND$} -ground",
-        "add_global_connection -net VGND -pin_pattern {^VNB$}",
-        "set_voltage_domain -name CORE -power VPWR -ground VGND",
-        "define_pdn_grid -name core",
-        "add_pdn_stripe -grid core -layer met1 -width 0.48 -followpins",
-        "add_pdn_stripe -grid core -layer met4 -width 1.6 -pitch 27.14 -offset 13.57",
-        "add_pdn_connect -grid core -layers {met1 met4}",
-        "pdngen",
-        "set_wire_rc -signal -layer met2", "set_wire_rc -clock -layer met3",
+        f"initialize_floorplan -utilization {util} -aspect_ratio 1 -core_space 5 -site {pr['site']}",
+        *pr["tracks"],
+        *pr["tap"],
+        f"place_pins -hor_layers {pr['pins'][0]} -ver_layers {pr['pins'][1]}",
+        *pr["pdn"],
+        *pr["rc"],
         "global_placement -density 0.6",
         "detailed_placement",
         *cts,
-        "set_routing_layers -signal met1-met5",
+        f"set_routing_layers -signal {pr['route_layers']}",
         "global_route -allow_congestion",
         "estimate_parasitics -global_routing",
         'puts "BLOCKY_WNS [sta::worst_slack -max]"',
@@ -152,7 +146,7 @@ def _script(top: str, clocked: bool, period_ns: float, util: float, detailed: bo
         # The placed, globally routed chip first: if detailed routing (the slow step on a big design) runs out of time,
         # this layout and the reports above are still shown, marked as not detail-routed.
         "write_def placed.def",
-        *(["detailed_route -output_drc drc.rpt -verbose 0", 'puts "BLOCKY_DRC [detailed_route_num_drvs]"'] if detailed else []),
+        *([f"detailed_route -output_drc drc.rpt -verbose 0 {pr['droute']}", 'puts "BLOCKY_DRC [detailed_route_num_drvs]"'] if detailed else []),
         "write_def layout.def",
         "exit",
     ]) + "\n"
@@ -167,7 +161,7 @@ _PER_CELL = ["set_power_activity -global -activity 0", "set_power_activity -inpu
              "report_power -digits 8 -instances [get_cells *]",
              "set_power_activity -global -activity 1", "set_power_activity -input -activity 1", 'puts "BLOCKY_P1"',
              "report_power -digits 8 -instances [get_cells *]", 'puts "BLOCKY_PEND"']
-OUTPUT_PINS = {"X", "Y", "Q", "Q_N", "COUT", "SUM", "HI", "LO", "GCLK", "Z"}
+OUTPUT_PINS = {"X", "Y", "Q", "Q_N", "QN", "COUT", "SUM", "CON", "SN", "HI", "LO", "H", "L", "GCLK", "Z", "IQ", "IQN"}
 
 
 def _name(n: str) -> str:
@@ -178,7 +172,7 @@ def _name(n: str) -> str:
 def _cell_outputs(netlist: str) -> dict[str, list[str]]:
     """Each cell instance of a gate netlist (Yosys output) and the nets its outputs drive."""
     out = {}
-    for m in re.finditer(r"^\s*(sky130_fd_sc_hd__\w+)\s+(\\?\S+(?: \[\d+\])?)\s*\((.*?)\);", netlist, re.M | re.S):
+    for m in re.finditer(r"^\s*(sky130_fd_sc_hd__\w+|\w+_ASAP7_75t_[RLS]+)\s+(\\?\S+(?: \[\d+\])?)\s*\((.*?)\);", netlist, re.M | re.S):
         pins = re.findall(r"\.(\w+)\(([^()]*)\)", m.group(3))
         out[_name(m.group(2))] = [_name(n) for pin, n in pins if pin in OUTPUT_PINS and n.strip()]
     return out
@@ -250,13 +244,13 @@ def _parse_def(text: str, lef_sizes: dict) -> dict:
         w, h = lef_sizes.get(macro, (0.46, 2.72))
         if orient in ("E", "W", "FE", "FW"):
             w, h = h, w
-        kind = re.sub(r"^sky130_fd_sc_hd__|_\d+$", "", macro)
+        kind = re.sub(r"(x\d+(p\d+)?f?|xp\d+)$", "", re.sub(r"^sky130_fd_sc_hd__|_\d+$|_ASAP7_75t_[RLS]+$", "", macro))
         cells.append([int(x) / unit, int(y) / unit, w, h, kind])
     segs = []
     nets = text[text.find("\nNETS"):text.find("END NETS")]
     # Each "ROUTED"/"NEW" statement: a layer, then points; "*" repeats the previous coordinate. Vias and RECT patches
     # are single points or small rectangles, not wires, so only two-point paths become segments.
-    for m in re.finditer(r"(?:ROUTED|NEW) (met\d|li1) ([^\n;]*)", nets):
+    for m in re.finditer(r"(?:ROUTED|NEW) (met\d|li1|M\d) ([^\n;]*)", nets):
         layer, pts = m.group(1), re.findall(r"\( ([-\d*]+) ([-\d*]+)", m.group(2).split("RECT")[0])
         prev = None
         for x, y in pts:
@@ -272,8 +266,8 @@ def _parse_def(text: str, lef_sizes: dict) -> dict:
             "segments_total": len(segs), "layers": sorted({s[0] for s in segs}), "cell_kinds": kinds}
 
 
-def _lef_sizes() -> dict:
-    text = (_ref() / "lef" / "sky130_fd_sc_hd.lef").read_text()
+def _lef_sizes(process: str = "sky130") -> dict:
+    text = Path(processes.get(process)["cell_lef"]).read_text()
     return {m.group(1): (float(m.group(2)), float(m.group(3)))
             for m in re.finditer(r"MACRO (\S+).*?SIZE ([\d.]+) BY ([\d.]+)", text, re.S)}
 
@@ -281,8 +275,8 @@ def _lef_sizes() -> dict:
 def place_and_route(netlist: str, top: str, clocked: bool = False, period_ns: float = 20.0, util: float = 40.0,
                     detailed: bool = True, vcd: str | None = None, timeout: int = 7200, ports: set[str] | None = None,
                     more_vcds: list[str] | None = None, idle: bool = False, vcd_period_ns: float | None = None,
-                    all_nets: bool = False) -> dict:
-    """Runs the OpenROAD flow on a gate netlist (sky130_fd_sc_hd cells) and returns its reports and the layout.
+                    all_nets: bool = False, process: str = "sky130") -> dict:
+    """Runs the OpenROAD flow on a gate netlist (the process's cells) and returns its reports and the layout.
     `more_vcds` (other input batches) and `idle` (inputs held still, only the clock running) add one power figure each,
     in that order, to `power_sets_w`: the same placed chip, so their differences are only the switching.
     `vcd_period_ns`: the clock period the VCDs were simulated at, if not `period_ns` (activity is per clock cycle).
@@ -299,7 +293,7 @@ def place_and_route(netlist: str, top: str, clocked: bool = False, period_ns: fl
         if idle and act:
             more.append({p: 0.0 for p in act})
         per_cell = bool(all_nets and act)
-        Path(d, "flow.tcl").write_text(_script(top, clocked, period_ns, util, detailed, act, more=more, per_cell=per_cell))
+        Path(d, "flow.tcl").write_text(_script(top, clocked, period_ns, util, detailed, act, more=more, per_cell=per_cell, process=process))
         timed_out = False
         try:
             p = subprocess.run([o, "-exit", "-no_init", "flow.tcl"], capture_output=True, text=True, timeout=timeout, cwd=d,
@@ -317,6 +311,8 @@ def place_and_route(netlist: str, top: str, clocked: bool = False, period_ns: fl
                 errs = [ln for ln in log.splitlines() if "[ERROR" in ln or "Error" in ln]
                 raise RuntimeError("OpenROAD failed: " + ("\n".join(errs[-5:]) or log[-800:]))
         res = _parse_reports(log)
+        if res.get("worst_slack_ns") is not None:  # OpenSTA reports in the liberty's time unit
+            res["worst_slack_ns"] *= processes.get(process)["time_unit_ns"]
         if per_cell:
             mp = measured_power(log, netlist, [act, *more])
             res["power_w"], res["power_sets_w"] = mp["sets"][0], [x["total"] for x in mp["sets"][1:]]
@@ -327,7 +323,8 @@ def place_and_route(netlist: str, top: str, clocked: bool = False, period_ns: fl
         if final.name == "placed.def":
             res["note"] = (f"Detailed routing didn't finish within {timeout} s: this is the placed chip with global routing; "
                            "timing and power use wire estimates from the global routes.")
-        res["layout"] = _parse_def(final.read_text(), _lef_sizes())
+        res["layout"] = _parse_def(final.read_text(), _lef_sizes(process))
+        res["process"] = process
     res["clock_period_ns"] = period_ns
     if res.get("worst_slack_ns") is not None:
         res["fmax_hz"] = 1 / ((period_ns - res["worst_slack_ns"]) * 1e-9)
@@ -344,22 +341,24 @@ def _netlist_for(body: dict) -> tuple[str, str, bool, str | None, dict]:
     """The design to lay out: a generated block (rtl), or an imprinted network with its real switching activity."""
     from . import imprint
     period = float(body.get("period_ns") or 0) or None
+    proc = body.get("process", "sky130")
+    processes.get(proc)  # checks the name
     with tempfile.TemporaryDirectory(prefix="blocky-pnr-src-") as d:
         if body.get("source") == "imprint":
             lm = body.get("model") == "lm"
             net = imprint.train_lm(body) if lm else imprint.train(body)
-            res0, _, netlist = rtl.yosys(imprint.verilog_imprinted(net), "imprint", d, timeout=3600)
-            period = period or round(max(2.0, (res0["critical_path_s"] or 2e-8) * 1e9 * 1.5), 1)
-            vcd = imprint.activity_vcd(net, netlist, period)
+            res0, _, netlist = rtl.yosys(imprint.verilog_imprinted(net), "imprint", d, timeout=3600, process=proc)
+            period = period or round(max(processes.get(proc)["min_period_ns"], (res0["critical_path_s"] or 2e-8) * 1e9 * 1.5), 2)
+            vcd = imprint.activity_vcd(net, netlist, period, process=proc)
             what = {"design": "imprinted " + ("language model" if lm else "digit reader"),
                     "activity": "measured: every net's switching on real test inputs (gate-level simulation, zero delay)",
                     "synthesis": res0}
             ports = {f"c{p}" for p in range(net["ctx"])} if lm else {f"x{i}" for i in range(len(net["w1"]))}
             return netlist, "imprint", False, vcd, {**what, "period_ns": period, "_ports": ports}
         g = rtl.generate(body.get("design") or {"kind": "mac", "bits": 8})
-        res0, _, netlist = rtl.yosys(g["verilog"], g["top"], d)
+        res0, _, netlist = rtl.yosys(g["verilog"], g["top"], d, process=proc)
         clocked = g["kind"] == "mac"
-        period = period or round(max(2.0, (res0["critical_path_s"] or 5e-9) * 1e9 * 1.3), 1)
+        period = period or round(max(processes.get(proc)["min_period_ns"], (res0["critical_path_s"] or 5e-9) * 1e9 * 1.3), 2)
         return netlist, g["top"], clocked, None, {"design": g["kind"], "activity": "assumed: 20 % of inputs toggle per cycle",
                                                    "synthesis": res0, "period_ns": period}
 
@@ -376,7 +375,8 @@ def start(body: dict) -> int:
             _jobs[jid]["step"] = "placing and routing (OpenROAD)"
             ports = info.pop("_ports", None)
             res = place_and_route(netlist, top, clocked=clocked, period_ns=info["period_ns"], util=float(body.get("util", 40)),
-                                  detailed=bool(body.get("detailed", True)), vcd=vcd, ports=ports, all_nets=bool(vcd))
+                                  detailed=bool(body.get("detailed", True)), vcd=vcd, ports=ports, all_nets=bool(vcd),
+                                  process=body.get("process", "sky130"))
             _jobs[jid].update(result={**res, **info}, status="done")
         except Exception as e:  # noqa: BLE001 (shown on the page)
             _jobs[jid].update(status="error", error=str(e)[:600])

@@ -15,6 +15,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from . import process as processes
 from . import silicon
 
 LIB = "sky130_fd_sc_hd"
@@ -34,11 +35,12 @@ def _openroad() -> str | None:
     return layout.openroad()
 
 
-def status() -> dict:
-    lib = _lib_dir() / "lib" / CORNER_LIB
+def status(process: str = "sky130") -> dict:
+    pr = processes.get(process)
+    lib = Path(pr["liberty"])
     return {"yosys": shutil.which("yosys"), "iverilog": shutil.which("iverilog"), "liberty": str(lib) if lib.is_file() else None,
-            "openroad": _openroad(), "ready": bool(shutil.which("yosys") and lib.is_file()),
-            "install": None if lib.is_file() else "rerun the installer (adds the sky130_fd_sc_hd standard cells)"}
+            "openroad": _openroad(), "ready": bool(shutil.which("yosys") and pr["ready"]), "process": process,
+            "processes": processes.catalog(), "install": None if pr["ready"] else pr["install"]}
 
 
 # ---------- Generated designs ----------
@@ -118,40 +120,45 @@ def _run(cmd: list[str], cwd: str, timeout=600) -> subprocess.CompletedProcess:
 
 
 def synthesize(body: dict) -> dict:
-    st = status()
+    proc = body.get("process", "sky130")
+    st = status(proc)
     if not st["ready"]:
-        raise RuntimeError("Synthesis needs Yosys and the sky130 standard cells: " + (st["install"] or "sudo apt install yosys"))
+        raise RuntimeError("Synthesis needs Yosys and the process's standard cells: " + (st["install"] or "sudo apt install yosys"))
     g = generate(body)
     with tempfile.TemporaryDirectory(prefix="blocky-rtl-") as d:
-        res, log, netlist = yosys(g["verilog"], g["top"], d)
-        res["check"] = _check(g, d) if g.get("check") and shutil.which("iverilog") else None
+        res, log, netlist = yosys(g["verilog"], g["top"], d, process=proc)
+        res["check"] = _check(g, d, process=proc) if g.get("check") and shutil.which("iverilog") else None
+    pr = processes.get(proc)
     res.update({"design": {k: v for k, v in g.items() if k != "check"}, "netlist": netlist if len(netlist) < 400_000 else None,
-                "library": f"{LIB}, {CORNER_LIB}", "log_tail": log.splitlines()[-40:]})
+                "library": pr["label"], "process": proc, "log_tail": log.splitlines()[-40:]})
     return res
 
 
-def yosys(verilog: str, top: str, d: str, timeout: int = 1800) -> tuple[dict, str, str]:
-    """Synthesizes Verilog in folder `d` onto the sky130 cells: (parsed results, the log, the gate netlist)."""
-    lib = _lib_dir() / "lib" / CORNER_LIB
+def yosys(verilog: str, top: str, d: str, timeout: int = 1800, process: str = "sky130") -> tuple[dict, str, str]:
+    """Synthesizes Verilog in folder `d` onto the process's standard cells: (parsed results, the log, the gate netlist)."""
+    pr = processes.get(process)
+    lib = pr["liberty"]
+    dont = " ".join(f"-dont_use {c}" for c in pr["dont_use"])
     Path(d, "design.v").write_text(verilog)
     # ABC maps to the library and reports area and the critical path with the library's timing (stime -p).
     abc = "+strash;dch;map,-B,0.9;topo;stime,-c;buffer,-c;upsize,-c;dnsize,-c;stime,-p"  # commas = spaces inside the ABC script
     script = "\n".join([
-        "read_verilog -sv design.v", f"synth -flatten -top {top}", f"dfflibmap -liberty {lib} {DONT_USE}",
-        f"abc -liberty {lib} {DONT_USE} -script {abc}", "opt_clean -purge", f"stat -liberty {lib}", "write_verilog -noattr netlist.v"])
+        "read_verilog -sv design.v", f"synth -flatten -top {top}", f"dfflibmap -liberty {lib} {dont}",
+        f"abc -liberty {lib} {dont} -script {abc}", "opt_clean -purge", f"stat -liberty {lib}", "write_verilog -noattr netlist.v"])
     Path(d, "synth.ys").write_text(script)
     p = _run(["yosys", "-q", "-l", "yosys.log", "-s", "synth.ys"], d, timeout=timeout)
     log = Path(d, "yosys.log").read_text() if Path(d, "yosys.log").is_file() else p.stdout + p.stderr
     if p.returncode:
         raise ValueError("Yosys: " + ("\n".join(ln for ln in log.splitlines() if "ERROR" in ln or "error" in ln)[-600:] or log[-600:]))
-    return _parse(log), log, Path(d, "netlist.v").read_text()
+    return _parse(log, process), log, Path(d, "netlist.v").read_text()
 
 
-def _parse(log: str) -> dict:
+def _parse(log: str, process: str = "sky130") -> dict:
+    pr = processes.get(process)
     cells: dict[str, int] = {}
     # Yosys `stat`: lines like "     sky130_fd_sc_hd__nand2_1       14" (the last `stat` in the log wins).
     last = log.rfind("Number of cells:")
-    for m in re.finditer(r"^\s+(sky130_fd_sc_hd__\w+)\s+(\d+)\s*$", log[last:] if last >= 0 else log, re.M):
+    for m in re.finditer(rf"^\s+({pr['cell_prefix']})\s+(\d+)\s*$", log[last:] if last >= 0 else log, re.M):
         cells[m.group(1)] = cells.get(m.group(1), 0) + int(m.group(2))
     area = None
     m = list(re.finditer(r"Chip area for (?:top )?module.*?:\s*([\d.]+)", log))
@@ -161,10 +168,10 @@ def _parse(log: str) -> dict:
     delay = None
     for m in re.finditer(r"Delay\s*=\s*([\d.]+)\s*ps", log):
         delay = float(m.group(1))
-    flops = sum(n for c, n in cells.items() if re.search(r"__(df|dl|sdf|edf)", c))
+    flops = sum(n for c, n in cells.items() if re.search(pr["flop"], c))
     groups: dict[str, int] = {}
     for c, n in cells.items():
-        base = re.sub(r"_\d+$", "", c.replace(f"{LIB}__", ""))
+        base = processes.cell_kind(pr, c)
         groups[base] = groups.get(base, 0) + n
     return {"cells": sum(cells.values()), "flops": flops, "by_type": dict(sorted(groups.items(), key=lambda x: -x[1])),
             "area_um2": area, "critical_path_s": delay * 1e-12 if delay else None,
@@ -173,13 +180,18 @@ def _parse(log: str) -> dict:
 
 # ---------- Checking the gates against the arithmetic ----------
 
-def _check(g: dict, d: str, vectors: int = 400) -> dict:
+def sim_models(process: str = "sky130") -> tuple[list[str], list[str]]:
+    """The process's cell models for gate-level simulation, and the defines they need."""
+    pr = processes.get(process)
+    return [str(f) for f in pr["sim_models"]], list(pr["sim_defines"])
+
+
+def _check(g: dict, d: str, vectors: int = 400, process: str = "sky130") -> dict:
     """Simulates the synthesized netlist (with the library's own cell models) against the behavioural Verilog on
     random inputs. Combinational designs: every vector compared. The MAC: a random input stream, the accumulator
     compared after every clock."""
     c = g["check"]
-    vdir = _lib_dir() / "verilog"
-    cell_models = [str(vdir / "primitives.v"), str(vdir / f"{LIB}.v")]
+    cell_models, defines = sim_models(process)
     if not all(Path(f).is_file() for f in cell_models):
         return {"ok": None, "note": "the cell library's Verilog models aren't installed"}
     Path(d, "ref.v").write_text(g["verilog"].replace(f"module {g['top']}(", f"module {g['top']}_ref(", 1))
@@ -203,7 +215,7 @@ def _check(g: dict, d: str, vectors: int = 400) -> dict:
             lines += ["    #1 if (got !== want) errors = errors + 1;"]
     lines += [f'    $display("CHECK %0d of {vectors}", errors);', "    $finish;", "  end", "endmodule"]
     Path(d, "tb.v").write_text("\n".join(lines))
-    p = _run(["iverilog", "-g2012", "-DFUNCTIONAL", "-DUNIT_DELAY=#0", "-o", "sim", "tb.v", "ref.v", "netlist.v", *cell_models], d)
+    p = _run(["iverilog", "-g2012", *defines, "-o", "sim", "tb.v", "ref.v", "netlist.v", *cell_models], d)
     if p.returncode:
         return {"ok": None, "note": "Icarus Verilog couldn't compile the check: " + (p.stderr or p.stdout)[-300:]}
     q = _run(["vvp", "-n", "sim"], d)

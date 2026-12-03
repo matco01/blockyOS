@@ -44,6 +44,7 @@ import time
 from pathlib import Path
 
 from . import archlab, config, imprint, layout, memlib, rtl, studies
+from . import process as processes
 
 FORMATS = {"int4": (4, 4), "int8": (8, 8)}  # (weight bits, signed; activation bits, unsigned: activations follow a ReLU)
 DATAFLOWS = {"ws": "weight-stationary", "os": "output-stationary"}
@@ -105,11 +106,16 @@ def config_of(body: dict, max_side: int = 32) -> dict:
         raise ValueError(f"format must be one of {', '.join(FORMATS)}")
     if wl not in WORKLOADS:
         raise ValueError(f"workload must be one of {', '.join(WORKLOADS)}")
-    arch, src = body.get("arch", "systolic"), body.get("mem_source", "openram")
+    proc = body.get("process", "sky130")
+    processes.get(proc)  # checks the name
+    arch, src = body.get("arch", "systolic"), body.get("mem_source") or ("openram" if proc == "sky130" else "textbook")
     if arch not in ARCHS:
         raise ValueError(f"arch must be one of {', '.join(ARCHS)}")
     if src not in memlib.SOURCES:
         raise ValueError(f"mem_source must be one of {', '.join(memlib.SOURCES)}")
+    if proc != "sky130" and src != "textbook":
+        raise ValueError("The SRAM macros and Blocky's transistor-level SRAM are sky130 only: at 7 nm, memories use textbook "
+                         "values for now (mem_source textbook)")
     pe = body.get("pe_verilog") or None
     if pe is not None:
         if not isinstance(pe, str) or len(pe) > MAX_PE_SOURCE:
@@ -119,7 +125,7 @@ def config_of(body: dict, max_side: int = 32) -> dict:
         if re.search(r"\$(system|fopen|fwrite|fdisplay|readmem|writemem|dumpfile)", pe):
             raise ValueError("pe_verilog can't use file or system tasks")
     wb, ab = FORMATS[fmt]
-    return {"arch": arch, "mem_source": src, "pe_verilog": pe,
+    return {"arch": arch, "process": proc, "mem_source": src, "pe_verilog": pe,
             "rows": _int(body, "rows", 1, max_side, 8), "cols": _int(body, "cols", 1, max_side, 8), "dataflow": df,
             "format": fmt, "wbits": wb, "abits": ab, "lanes": _int(body, "lanes", 1, 64, 8),
             "banks": _int(body, "banks", 1, 64, 4), "reuse": _int(body, "reuse", 1, 16, 2),
@@ -392,13 +398,13 @@ def _tb(top: str, ports: list[tuple[str, int]], out: tuple[str, int], width: int
         "    end", "    $fclose(f);", "    $finish;", "  end", "endmodule", ""])
 
 
-def _compile(d: str, tb: str, design: str, gates: bool) -> None:
+def _compile(d: str, tb: str, design: str, gates: bool, process: str = "sky130") -> None:
     Path(d, "tb.v").write_text(tb)
     Path(d, "design.v").write_text(design)
     extra = []
     if gates:
-        vdir = rtl._lib_dir() / "verilog"
-        extra = ["-DFUNCTIONAL", "-DUNIT_DELAY=#0", str(vdir / "primitives.v"), str(vdir / f"{rtl.LIB}.v")]
+        models, defines = rtl.sim_models(process)
+        extra = [*defines, *models]
     p = rtl._run(["iverilog", "-g2012", "-o", "sim", "tb.v", "design.v", *extra], d, timeout=1800)
     if p.returncode:
         raise RuntimeError("Icarus Verilog couldn't compile the design: " + (p.stderr or p.stdout)[-400:])
@@ -512,7 +518,7 @@ def run_systolic(body: dict, progress=lambda s: None) -> dict:
     mems = memories_of(c)
     res["memories"] = _mem_summary(mems)
     res["area_mm2"] = {"buffers": sum(m["area_um2"] for m in mems.values()) * 1e-6}
-    tile = tile_cached("systolic", df_key(c), c["format"])
+    tile = tile_cached("systolic", df_key(c), c["format"], c["process"])
     if tile:
         res["energy"] = _run_energy(tot, c["rows"] * c["cols"], n, tile, mems, c["mem_source"])
         res["area_mm2"]["array (measured tile)"] = c["rows"] * c["cols"] * tile["area_per_pe_um2"] * 1e-6
@@ -675,7 +681,7 @@ def run_vcore(body: dict, progress=lambda s: None) -> dict:
            "accuracy": sum(p == y for p, y in zip(inp, wl["labels"])) / n,
            "scope": "Data memories are outside the core (their traffic is counted and charged at their memory's energy); "
                     "the program is compiled by Blocky with register reuse (weights held for several rows)."}
-    tile = tile_cached("vcore", "simd", c["format"])
+    tile = tile_cached("vcore", "simd", c["format"], c["process"])
     if tile:
         mem_pj = (tot["sram_w_bytes"] * mems["weights"]["pj_per_byte"] + tot["sram_a_bytes"] * mems["activations"]["pj_per_byte"]
                   + tot["sram_o_bytes"] * mems["partial sums"]["pj_per_byte"])
@@ -931,7 +937,7 @@ def run_nmc(body: dict, progress=lambda s: None) -> dict:
            "scope": "Banks and lanes are RTL, run cycle by cycle" + (" with the process kit's SRAM macro models" if c["mem_source"] == "openram"
                     else " (behavioural memories)") + "; weights are loaded once and never move. The read schedule is Blocky's; bias, "
                     "ReLU and requantization between layers run outside."}
-    tile = tile_cached("nmc", "lanes", c["format"])
+    tile = tile_cached("nmc", "lanes", c["format"], c["process"])
     if tile:
         f = _clock(tile, mems)
         lane_pj = c["banks"] * sh["lanes"] * tot["cycles"]
@@ -957,8 +963,12 @@ def _tile_dir() -> Path:
     return config.DATA_DIR / "accel"
 
 
-def tile_cached(kind: str, dataflow: str, fmt: str) -> dict | None:
-    f = _tile_dir() / f"tile-{kind}-{dataflow}-{fmt}.json"
+def tile_key(kind: str, dataflow: str, fmt: str, process: str = "sky130") -> str:
+    return f"{kind}-{dataflow}-{fmt}" + ("" if process == "sky130" else f"-{process}")
+
+
+def tile_cached(kind: str, dataflow: str, fmt: str, process: str = "sky130") -> dict | None:
+    f = _tile_dir() / f"tile-{tile_key(kind, dataflow, fmt, process)}.json"
     return json.loads(f.read_text()) if f.is_file() else None
 
 
@@ -966,7 +976,8 @@ def tiles() -> list[dict]:
     out = []
     for f in sorted(_tile_dir().glob("tile-*.json")) if _tile_dir().is_dir() else []:
         t = json.loads(f.read_text())
-        out.append({k: t.get(k) for k in ("key", "kind", "dataflow", "format", "rows", "cols", "lanes", "fmax_hz", "area_per_pe_um2",
+        t.setdefault("process", "sky130")
+        out.append({k: t.get(k) for k in ("key", "kind", "process", "dataflow", "format", "rows", "cols", "lanes", "fmax_hz", "area_per_pe_um2",
                                            "pj_per_mac", "pj_per_pe_cycle_active", "pj_per_pe_cycle_idle", "built_at", "detail_routed")})
     return out
 
@@ -977,8 +988,10 @@ def build_tile(body: dict, progress=lambda s: None) -> dict:
     kind = body.get("kind", "systolic")
     if kind not in ("systolic", "vcore", "nmc"):
         raise ValueError("kind must be systolic, vcore or nmc")
-    if not layout.status()["ready"]:
-        raise RuntimeError("Building a tile needs Yosys, OpenROAD and the sky130 cells: " + (layout.status()["install"] or ""))
+    proc = body.get("process", "sky130")
+    pr = processes.get(proc)
+    if not layout.status()["ready"] or not pr["ready"]:
+        raise RuntimeError("Building a tile needs Yosys, OpenROAD and the process's cells: " + (layout.status()["install"] or pr["install"] or ""))
     side = _int(body, "rows", 2, 8, 4)
     c = config_of({**body, "rows": side, "cols": _int(body, "cols", 2, 8, side), "batch": 360, "workload": "digits",
                    "weight_kb": 1e6, "act_kb": 1e6, "out_kb": 1e6, "dram_bytes_per_cycle": 1e4})
@@ -993,7 +1006,7 @@ def build_tile(body: dict, progress=lambda s: None) -> dict:
         ports, width = _array_ports(c)
         top, out, units = "systolic", ("p_out", c["cols"] * pw), c["rows"] * c["cols"]
     elif kind == "nmc":
-        c = {**c, "reuse": _int(body, "reuse", 1, 8, 2), "bank_macros": 1, "mem_source": "openram"}
+        c = {**c, "reuse": _int(body, "reuse", 1, 8, 2), "bank_macros": 1, "mem_source": "openram" if proc == "sky130" else "textbook"}
         sh = nmc_shape(c)
         v, pw = verilog_nmc_core(c)
         ports = [("w_in", sh["word_bits"]), ("x_in", c["reuse"] * ab), ("ctl", 2)]
@@ -1004,9 +1017,9 @@ def build_tile(body: dict, progress=lambda s: None) -> dict:
         ports, width = _vcore_ports(lanes, wb, ab)
         top, out, units = "vcore", ("st_data", lanes * pw), lanes
     with tempfile.TemporaryDirectory(prefix="blocky-tile-") as d:
-        progress("synthesizing onto sky130 cells")
-        syn, _, netlist = rtl.yosys(v, top, d)
-        period = round(max(2.0, (syn["critical_path_s"] or 5e-9) * 1e9 * 1.3), 1)
+        progress(f"synthesizing onto {pr['label']} cells")
+        syn, _, netlist = rtl.yosys(v, top, d, process=proc)
+        period = round(max(pr["min_period_ns"], (syn["critical_path_s"] or 5e-9) * 1e9 * 1.3), 2)
         # Real data: the hidden layer of the network, a different batch of test inputs per window.
         streams = []
         for w in range(windows):
@@ -1040,7 +1053,7 @@ def build_tile(body: dict, progress=lambda s: None) -> dict:
         for lines, samples, _, lane in streams:
             gd = Path(d, f"w{len(vcds)}")
             gd.mkdir()
-            _compile(str(gd), _tb(top, ports, out, width, len(lines), period, True), netlist, gates=True)
+            _compile(str(gd), _tb(top, ports, out, width, len(lines), period, True), netlist, gates=True, process=proc)
             rows = _play(str(gd), lines, width, out[1] // pw, pw)
             b, _ = _check(rows, samples, lane_of=lane)
             bad += b
@@ -1054,7 +1067,7 @@ def build_tile(body: dict, progress=lambda s: None) -> dict:
             return layout.place_and_route(netlist, top, clocked=True, period_ns=p, util=float(body.get("util", 40)),
                                           detailed=bool(body.get("detailed", False)), vcd=vcds[0], ports={q for q, _ in ports} | {"rst"},
                                           more_vcds=vcds[1:], idle=True, timeout=int(body.get("timeout", 7200)), vcd_period_ns=sim_period,
-                                          all_nets=True)
+                                          all_nets=True, process=proc)
         pnr = pnr_at(period)
         if (pnr.get("worst_slack_ns") or 0) < 0:
             # Synthesis guessed too fast a clock: lay it out again at the clock it reaches (with 5 % margin), so power
@@ -1072,8 +1085,8 @@ def build_tile(body: dict, progress=lambda s: None) -> dict:
     per_mac = [p * T * cyc / s[2] * 1e12 for p, cyc, s in zip(powers, cycles, streams)]
     fmax = pnr.get("fmax_hz") or 1 / T
     dfk = df_key(c) if kind == "systolic" else ("lanes" if kind == "nmc" else "simd")
-    key = f"{kind}-{dfk}-{c['format']}"
-    res = {"key": key, "kind": kind, "dataflow": dfk, "format": c["format"], "custom_pe": bool(c.get("pe_verilog")) if kind == "systolic" else None,
+    key = tile_key(kind, dfk, c["format"], proc)
+    res = {"key": key, "kind": kind, "process": proc, "process_label": pr["label"], "dataflow": dfk, "format": c["format"], "custom_pe": bool(c.get("pe_verilog")) if kind == "systolic" else None,
            "rows": c["rows"] if kind == "systolic" else None, "cols": c["cols"] if kind == "systolic" else None,
            "lanes": units if kind != "systolic" else None, "units": units, "synthesis": syn, "period_ns": period, "fmax_hz": fmax,
            "cell_area_um2": pnr.get("cell_area_um2"), "area_per_pe_um2": (pnr.get("cell_area_um2") or syn["area_um2"] or 0) / units,
@@ -1137,7 +1150,11 @@ def scale(body: dict) -> dict:
     arch "systolic" (an R x C array with SRAM buffers and DRAM), "nmc" (banks of SRAM with lanes beside each, the
     weights living in the banks) or "vector" (cores of lanes reading weights from SRAM, or DRAM when they don't fit)."""
     arch, fmt = body.get("arch", "systolic"), body.get("format", "int8")
-    src = body.get("mem_source", "openram")
+    proc = body.get("process", "sky130")
+    processes.get(proc)
+    src = body.get("mem_source") or ("openram" if proc == "sky130" else "textbook")
+    if proc != "sky130" and src != "textbook":
+        raise ValueError("At 7 nm, memories use textbook values for now (mem_source textbook)")
     if arch not in ARCHS:
         raise ValueError(f"arch must be one of {', '.join(ARCHS)}")
     if src not in memlib.SOURCES:
@@ -1147,14 +1164,14 @@ def scale(body: dict) -> dict:
     wb, ab = FORMATS[fmt]
     if arch == "systolic":
         df = body.get("dataflow", "ws")
-        tile = tile_cached("systolic", df_key({"dataflow": df, "pe_verilog": body.get("pe_verilog")}), fmt)
+        tile = tile_cached("systolic", df_key({"dataflow": df, "pe_verilog": body.get("pe_verilog")}), fmt, proc)
         need = f"a {DATAFLOWS.get(df, df)} {fmt} systolic tile"
     elif arch == "nmc":
-        tile, need = tile_cached("nmc", "lanes", fmt), f"a near-memory lanes tile ({fmt})"
+        tile, need = tile_cached("nmc", "lanes", fmt, proc), f"a near-memory lanes tile ({fmt})"
     else:
-        tile, need = tile_cached("vcore", "simd", fmt), f"a vector core tile ({fmt})"
+        tile, need = tile_cached("vcore", "simd", fmt, proc), f"a vector core tile ({fmt})"
     if not tile:
-        raise ValueError(f"Build {need} first: its measured area, speed and energy are what's scaled")
+        raise ValueError(f"Build {need} on {proc} first: its measured area, speed and energy are what's scaled")
     B = _int(body, "batch", 1, 4096, 1)
     T = _int(body, "context", 0, 1_000_000, 2048)
     model = archlab.resolve_model(body.get("model", "transformer"))
@@ -1278,17 +1295,19 @@ def scale(body: dict) -> dict:
                      "fmax_hz": tile["fmax_hz"], "area_per_pe_um2": tile["area_per_pe_um2"], "pj_per_pe_cycle_active": e_act,
                      "pj_per_pe_cycle_idle": e_idle},
             "design": design,
-            "scope": "sky130 (130 nm) throughout: modern processes are far denser and faster. Per-unit energy and area are the "
+            "process": proc,
+            "scope": f"{processes.get(proc)['label']}: logic measured on this process. Per-unit energy and area are the "
                      "tile's, assumed the same in a large chip (no wire or clock-tree growth); memories built from the chosen "
                      "source's blocks. Attention and recurrent state are treated as DRAM traffic at full bandwidth. " + assumed(src)}
 
 
 # ---------- Any designs on the same model ----------
 
-def _imprint_measured(fmt: str, progress) -> dict:
+def _imprint_measured(fmt: str, progress, process: str = "sky130") -> dict:
     """The digit reader imprinted into logic at this format: synthesized, placed and routed (global routing: the
     imprinted chip is large), power from several batches of real digits."""
-    f = _tile_dir() / f"imprint2-{fmt}.json"  # 2: power from every net's measured activity
+    f = _tile_dir() / (f"imprint2-{fmt}.json" if process == "sky130" else f"imprint2-{fmt}-{process}.json")  # 2: measured per-net power
+    pr = processes.get(process)
     if f.is_file():
         return json.loads(f.read_text())
     wb, ab = FORMATS[fmt]
@@ -1296,13 +1315,14 @@ def _imprint_measured(fmt: str, progress) -> dict:
     net = imprint.train(body)
     with tempfile.TemporaryDirectory(prefix="blocky-imp-") as d:
         progress("synthesizing the imprinted network")
-        syn, _, netlist = rtl.yosys(imprint.verilog_imprinted(net), "imprint", d, timeout=3600)
-    period = round(max(2.0, (syn["critical_path_s"] or 2e-8) * 1e9 * 1.5), 1)
+        syn, _, netlist = rtl.yosys(imprint.verilog_imprinted(net), "imprint", d, timeout=3600, process=process)
+    period = round(max(pr["min_period_ns"], (syn["critical_path_s"] or 2e-8) * 1e9 * 1.5), 2)
     progress("the imprinted chip's gates on five batches of real digits")
-    vcds = [imprint.activity_vcd({**net, "test_x": net["test_x"][w * 24:(w + 1) * 24]}, netlist, period, inputs=24) for w in range(5)]
+    vcds = [imprint.activity_vcd({**net, "test_x": net["test_x"][w * 24:(w + 1) * 24]}, netlist, period, inputs=24, process=process)
+            for w in range(5)]
     progress("placing and routing the imprinted chip (global routing)")
     pnr = layout.place_and_route(netlist, "imprint", clocked=False, period_ns=period, detailed=False, vcd=vcds[0],
-                                 ports={f"x{i}" for i in range(len(net["w1"]))}, more_vcds=vcds[1:], all_nets=True)
+                                 ports={f"x{i}" for i in range(len(net["w1"]))}, more_vcds=vcds[1:], all_nets=True, process=process)
     powers = [pnr["power_w"]["total"], *(pnr.get("power_sets_w") or [])[:4]]
     T = period * 1e-9
     res = {"format": fmt, "period_ns": period, "fmax_hz": pnr.get("fmax_hz") or 1 / T, "cell_area_um2": pnr.get("cell_area_um2"),
@@ -1325,9 +1345,15 @@ DEFAULT_DESIGNS = [
 def describe(d: dict) -> str:
     """A design's name in a table."""
     a = d.get("arch", "systolic")
+    proc = d.get("process", "sky130")
+    at = "" if proc == "sky130" else f" [{proc}]"
     if a == "imprint":
-        return "Imprinted into logic (weights are the wiring)"
-    src = d.get("mem_source", "openram")
+        return "Imprinted into logic (weights are the wiring)" + at
+    src = d.get("mem_source") or ("openram" if proc == "sky130" else "textbook")
+    return _describe(d, a, src) + at
+
+
+def _describe(d: dict, a: str, src: str) -> str:
     if a == "systolic":
         return (f"Systolic {d.get('rows', 8)}×{d.get('cols', d.get('rows', 8))} {DATAFLOWS.get(d.get('dataflow', 'ws'), '')}"
                 f"{' (own unit)' if d.get('pe_verilog') else ''}, {src} memory")
@@ -1336,19 +1362,20 @@ def describe(d: dict) -> str:
     return f"Near-memory: {d.get('banks', 4)} banks, reuse {d.get('reuse', 2)}, {src} memory"
 
 
-def _ensure_tile(d: dict, fmt: str, progress) -> None:
+def _ensure_tile(d: dict, fmt: str, progress, process: str = "sky130") -> None:
     a = d.get("arch", "systolic")
+    p = {"format": fmt, "process": process}
     if a == "systolic":
-        c = config_of({**d, "format": fmt})
-        if not tile_cached("systolic", df_key(c), fmt):
-            progress(f"building a {DATAFLOWS[c['dataflow']]} systolic tile (once)")
-            build_tile({"kind": "systolic", "dataflow": c["dataflow"], "format": fmt, "rows": 4, "pe_verilog": c["pe_verilog"]}, progress)
-    elif a == "vector" and not tile_cached("vcore", "simd", fmt):
-        progress("building a vector core tile (once)")
-        build_tile({"kind": "vcore", "format": fmt, "lanes": 8}, progress)
-    elif a == "nmc" and not tile_cached("nmc", "lanes", fmt):
-        progress("building a near-memory lanes tile (once)")
-        build_tile({"kind": "nmc", "format": fmt, "reuse": 2}, progress)
+        c = config_of({**d, **p})
+        if not tile_cached("systolic", df_key(c), fmt, process):
+            progress(f"building a {DATAFLOWS[c['dataflow']]} systolic tile on {process} (once)")
+            build_tile({**p, "kind": "systolic", "dataflow": c["dataflow"], "rows": 4, "pe_verilog": c["pe_verilog"]}, progress)
+    elif a == "vector" and not tile_cached("vcore", "simd", fmt, process):
+        progress(f"building a vector core tile on {process} (once)")
+        build_tile({**p, "kind": "vcore", "lanes": 8}, progress)
+    elif a == "nmc" and not tile_cached("nmc", "lanes", fmt, process):
+        progress(f"building a near-memory lanes tile on {process} (once)")
+        build_tile({**p, "kind": "nmc", "reuse": 2}, progress)
 
 
 def compare(body: dict, progress=lambda s: None) -> dict:
@@ -1362,14 +1389,17 @@ def compare(body: dict, progress=lambda s: None) -> dict:
     if not isinstance(designs, list) or not 1 <= len(designs) <= MAX_DESIGNS:
         raise ValueError(f"designs must list 1 to {MAX_DESIGNS} designs")
     batch = _int(body, "batch", 8, 360, 120)
+    default_proc = body.get("process", "sky130")
+    designs = [{**d, "process": d.get("process") or default_proc} for d in designs]
     for d in designs:  # all settings checked before anything slow starts
+        processes.get(d["process"])
         if d.get("arch") != "imprint":
             config_of({**d, "format": fmt, "workload": "digits", "batch": batch})
     rows, runs = [], {}
     for i, d in enumerate(designs):
         name = describe(d)
         if d.get("arch") == "imprint":
-            imp = _imprint_measured(fmt, progress)
+            imp = _imprint_measured(fmt, progress, d["process"])
             # Like the others, its input comes from DRAM (64 pixels); it writes back only the digit (its argmax is built in).
             dram_j = (64 * FORMATS[fmt][1] / 8 + 1) * DRAM_PJ_PER_BYTE * 1e-12
             rows.append({"design": name, "arch": "imprint", "units": None,
@@ -1379,7 +1409,7 @@ def compare(body: dict, progress=lambda s: None) -> dict:
                          "inferences_per_s": imp["fmax_hz"], "utilization": None, "accuracy": imp["int_accuracy"], "checked": None,
                          "area_mm2": {"logic": (imp["cell_area_um2"] or 0) * 1e-6, "total": (imp["cell_area_um2"] or 0) * 1e-6}})
             continue
-        _ensure_tile(d, fmt, progress)
+        _ensure_tile(d, fmt, progress, d["process"])
         progress(f"running the network on design {i + 1}: {name} (RTL, every result checked)")
         r = run({**d, "format": fmt, "workload": "digits", "batch": batch}, progress)
         if "energy" not in r:
@@ -1396,7 +1426,7 @@ def compare(body: dict, progress=lambda s: None) -> dict:
         for j in range(i + 1, len(rows)):
             w = studies.welch(rows[i]["energy_per_inference_j"], rows[j]["energy_per_inference_j"])
             tests.append({"a": rows[i]["design"], "b": rows[j]["design"], **(w or {})})
-    srcs = sorted({d.get("mem_source", "openram") for d in designs if d.get("arch") != "imprint"})
+    srcs = sorted({d.get("mem_source") or ("openram" if d["process"] == "sky130" else "textbook") for d in designs if d.get("arch") != "imprint"})
     return {"format": fmt, "workload": WORKLOADS["digits"], "designs": rows, "welch_energy": tests, "runs": runs,
             "scope": "Same trained network, same sky130 cells, same test inputs, same rule: weights and in-between activations stay "
                      "on chip when they fit, the network's input comes from DRAM and its output goes back (scores; the imprinted chip "

@@ -90,7 +90,7 @@ exec sleep 30
     fake.chmod(0o755)
     monkeypatch.setattr(layout, "openroad", lambda: str(fake))
     monkeypatch.setattr(layout, "_script", lambda *a, **k: "")
-    monkeypatch.setattr(layout, "_lef_sizes", lambda: {})
+    monkeypatch.setattr(layout, "_lef_sizes", lambda *a: {})
     r = layout.place_and_route("", "t", period_ns=10.0, detailed=True, timeout=2)
     assert r["detail_routed"] is False and "didn't finish" in r["note"]
     assert r["worst_slack_ns"] == 1.5 and r["layout"]["cells_total"] == 1
