@@ -8,6 +8,7 @@
 import { useContext, useEffect, useState } from "react";
 import { Check, Cpu, Download, Loader2, Play, Plus, Trash2 } from "lucide-react";
 import { api, ArchPresets } from "./api";
+import { EyerissRepro, OwnChipTab } from "./ChipDesigner";
 import { si } from "./ArchLevel";
 import { LayoutCanvas, Layout } from "./LayoutLevel";
 import { ProcessSelect, PROCESS_NOTE } from "./processpick";
@@ -102,7 +103,7 @@ function MemTable({ mems }: { mems: Record<string, Mem> }) {
   );
 }
 
-type Tab = "design" | "tile" | "chip" | "compare" | "memories" | "real";
+type Tab = "design" | "tile" | "chip" | "compare" | "own" | "memories" | "real";
 
 export default function AcceleratorLevel({ onApply, target }: { onApply?: (x: Record<string, number>) => void; target?: string }) {
   const [tab, setTab] = useState<Tab>("design");
@@ -119,12 +120,13 @@ export default function AcceleratorLevel({ onApply, target }: { onApply?: (x: Re
             trained model. Blocky writes the <b>Verilog</b>, runs the model through it cycle by cycle (every result checked), builds one tile for real on SkyWater
             130 nm, scales it to a <b>full chip running a large model</b>, and compares any designs side by side.</p>
         </div>
-        <Seg value={tab} onChange={setTab} options={[["design", "1 · Design and run"], ["tile", "2 · Build a tile"], ["chip", "3 · Full chip"], ["compare", "4 · Compare designs"], ["memories", "Memories"], ["real", "vs. real chips"]]} />
+        <Seg value={tab} onChange={setTab} options={[["design", "1 · Design and run"], ["tile", "2 · Build a tile"], ["chip", "3 · Full chip"], ["compare", "4 · Compare designs"], ["own", "Any chip"], ["memories", "Memories"], ["real", "vs. real chips"]]} />
       </section>
       <div hidden={tab !== "design"}><DesignTab /></div>
       <div hidden={tab !== "tile"}><TileTab tiles={tiles} onBuilt={loadTiles} /></div>
       <div hidden={tab !== "chip"}><ChipTab tiles={tiles} onApply={onApply} /></div>
       <div hidden={tab !== "compare"}><CompareTab /></div>
+      <div hidden={tab !== "own"}>{tab === "own" && <OwnChipTab />}</div>
       <div hidden={tab !== "memories"}><MemoriesTab /></div>
       <div hidden={tab !== "real"}>{tab === "real" && <RealChipsTab />}</div>
     </div>
@@ -588,8 +590,8 @@ function RealChipsTab() {
   return (
     <section className="cs-chip">
       <h3 className="arch-h">{r.chip.name}: Blocky's model against the measured chip</h3>
-      <p className="row-sub">A weight-stationary {r.chip.rows}×{r.chip.cols} systolic array (Blocky's own architecture) at {si(r.chip.clock_hz, "Hz")}, {r.chip.peak_tops} TOPS peak,
-        {" "}{r.chip.weight_memory_gbps} GB/s weight memory, {r.chip.process_nm} nm. Blocky's schedule runs with these settings on the paper's workloads; the paper's
+      <p className="row-sub">A weight-stationary {r.chip.rows}×{r.chip.cols} systolic array at {si(r.chip.clock_hz, "Hz")}, {r.chip.peak_tops} TOPS peak,
+        {" "}{r.chip.weight_memory_gbps} GB/s weight memory, {r.chip.process_nm} nm, described in Blocky's general model (the “Any chip” tab), which runs it on the paper's workloads; the paper's
         measurements are on the right. Energy isn't compared (different process).</p>
       <div className="flow-toolbar"><a className="btn ghost" href="/api/repro/tpu-v1.csv"><Download /> CSV</a></div>
       <div className="ac-scroll"><table className="arch-table">
@@ -609,6 +611,7 @@ function RealChipsTab() {
         <dt>Not modeled</dt><dd>{r.not_modeled}</dd>
         <dt>Source</dt><dd>{r.source}</dd>
       </dl>
+      <EyerissRepro />
     </section>
   );
 }

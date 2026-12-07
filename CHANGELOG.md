@@ -7,6 +7,18 @@ with each release. Results are only comparable within one protocol version.
 ## [Unreleased]
 
 ### Added
+- **Describe any AI chip and run real networks on it.** One model for every dataflow: an array of multiply-add units,
+  its buffers, DRAM, the networks between them and what stays in the units, plus a mapping (how each layer is cut into
+  steps and spread over the array). Each layer's time, its share of the chip's peak, where the cycles went (idle units,
+  networks, pipeline, loading, DRAM) and the bottleneck; ResNet-50, VGG-16, AlexNet and the TPU's MLP0, or your own
+  layers; CSV. Templates for weight- and output-stationary systolic arrays and Eyeriss's row-stationary dataflow (with
+  a search for the fastest mapping that fits); with systolic settings it gives Blocky's systolic schedule exactly (checked
+  on random designs), so the TPU v1 numbers are unchanged. Accelerator level, "Any chip"; `/api/chip/run`.
+- **Checked against a second real chip: MIT Eyeriss.** Described from its paper (Chen et al., JSSC 2017) and run with
+  the paper's own mapping on AlexNet's five convolutions, against the measured breakdown: processing time within
+  −6.2 % to +7.3 % per layer (+0.6 % over all five); the buffer allocation matches the paper's Table III and the DRAM
+  traffic falls within what its printed numbers allow. Total time is over by up to 31 % because the chip's feature-map
+  compression isn't modelled. Accelerator level, "vs. real chips"; CSV.
 - **Checked against a real chip: Google TPU v1.** Blocky's systolic schedule, run with the TPU's array, clock, weight
   memory and buffers on the paper's four fully connected workloads (Jouppi et al., ISCA 2017), against the throughput and
   cycle shares measured on the chip: within +1 % to +13 % on MLP0, MLP1 and LSTM0, +114 % on LSTM1 (whose measured

@@ -2,7 +2,7 @@
 built for real, scaled to a full chip, and compared with a GPU-like vector core and an imprinted network."""
 from fastapi import APIRouter, HTTPException, Response
 
-from .. import accel, repro
+from .. import accel, chipmodel, repro
 from .common import _bad
 
 router = APIRouter()
@@ -148,3 +148,56 @@ def repro_tpu_v1():
 def repro_tpu_v1_csv():
     return Response(repro.tpu_v1_csv(), media_type="text/csv",
                     headers={"Content-Disposition": 'attachment; filename="blocky-repro-tpu-v1.csv"'})
+
+
+@router.get("/api/repro/eyeriss")
+def repro_eyeriss():
+    """MIT Eyeriss (JSSC 2017) reproduced: the chip described from its paper in Blocky's general model, AlexNet's five
+    convolutions with the paper's row-stationary mapping, against the measured breakdown (Table V)."""
+    return repro.eyeriss()
+
+
+@router.get("/api/repro/eyeriss.csv")
+def repro_eyeriss_csv():
+    return Response(repro.eyeriss_csv(), media_type="text/csv",
+                    headers={"Content-Disposition": 'attachment; filename="blocky-repro-eyeriss.csv"'})
+
+
+@router.get("/api/chip/catalog")
+def chip_catalog():
+    """For describing a chip of your own: the published chips as complete descriptions, the mapping templates, the
+    standard workloads (with their layers), the dimensions and the categories cycles are split into."""
+    return {"presets": chipmodel.PRESETS, "templates": chipmodel.TEMPLATES, "dims": chipmodel.DIM_NAMES,
+            "operands": chipmodel.OP_NAMES, "categories": chipmodel.CATEGORIES,
+            "workloads": {k: {"label": v[0], "batch": v[2]} for k, v in chipmodel.WORKLOADS.items()},
+            "limits": {"steps_per_run": chipmodel.MAX_RUN_STEPS, "layers": chipmodel.MAX_LAYERS},
+            "method": chipmodel.__doc__}
+
+
+def _chip_run(body: dict) -> dict:
+    layers = body.get("layers")
+    if not layers:
+        layers = chipmodel.workload(body.get("workload") or "resnet50", body.get("batch"), body.get("bits"))
+    return chipmodel.run(body.get("chip") or {}, layers, body.get("mappings"))
+
+
+@router.post("/api/chip/run")
+def chip_run(body: dict):
+    """Runs a network on a chip you describe (chip: rows, cols, clock_mhz, buffers, dram, streams, stationary, template;
+    see /api/chip/catalog for complete examples) and returns each layer's time, share of the chip's peak, where its
+    cycles went and its bottleneck. layers (N K C P Q R S, stride, bits) or workload (resnet50, vgg16, alexnet, mlp0)
+    with batch and bits; mappings: one per layer (loops and spatial, or a template's parameters) or none."""
+    try:
+        return _chip_run(body)
+    except ValueError as e:
+        _bad(e)
+
+
+@router.post("/api/chip/run.csv")
+def chip_run_csv(body: dict):
+    try:
+        r = _chip_run(body)
+    except ValueError as e:
+        _bad(e)
+    return Response(chipmodel.csv_of(r), media_type="text/csv",
+                    headers={"Content-Disposition": 'attachment; filename="blocky-chip-run.csv"'})
