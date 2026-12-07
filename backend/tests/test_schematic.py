@@ -7,6 +7,16 @@ from app import schematic, silicon
 needs_sky130 = pytest.mark.skipif(not silicon.status()["ready"], reason="ngspice and the sky130 process kit are not installed")
 
 
+def _netlist(s):
+    """The netlist includes the kit's transistor models, so the checks that build one need the kit."""
+    try:
+        return schematic.netlist(s, silicon._common({}, {"corner": "tt", "temp_c": 27, "vdd": 1.8, "trials": 1, "seed": 1}), False)
+    except RuntimeError as e:
+        if "process kit" not in str(e):
+            raise
+        pytest.skip("the sky130 process kit is not installed")
+
+
 def part(pid, t, x, y, rot=0, **params):
     return {"id": pid, "type": t, "x": x, "y": y, "rot": rot, "params": params}
 
@@ -49,16 +59,16 @@ def test_nothing_unchecked_reaches_ngspice():
     bad = inverter()
     bad["parts"][0]["params"]["w"] = "1 .include /etc/passwd"
     with pytest.raises(ValueError):
-        schematic.netlist(bad, silicon._common({}, {"corner": "tt", "temp_c": 27, "vdd": 1.8, "trials": 1, "seed": 1}), False)
+        _netlist(bad)
     with pytest.raises(ValueError):
         schematic.connectivity({"parts": [part("A", "memristor", 0, 0)], "wires": []})
     floating = inverter()
     floating["parts"].append(part("Px", "probe", 40, 40))
     with pytest.raises(ValueError, match="touches nothing"):
-        schematic.netlist(floating, silicon._common({}, {"corner": "tt", "temp_c": 27, "vdd": 1.8, "trials": 1, "seed": 1}), False)
+        _netlist(floating)
     no_ground = {"parts": [part("R1", "res", 0, 0)], "wires": []}
     with pytest.raises(ValueError):
-        schematic.netlist(no_ground, silicon._common({}, {"corner": "tt", "temp_c": 27, "vdd": 1.8, "trials": 1, "seed": 1}), False)
+        _netlist(no_ground)
 
 
 @needs_sky130
@@ -94,7 +104,7 @@ def test_gnd_label_and_initial_voltage():
                    part("V", "vdd", 0, -2, name="VDD"), part("I", "ic", 0, -2, voltage=1.0)], "wires": []}
     c = schematic.connectivity(s)["pins"]
     assert c["R1.b"] == "0" and c["R1.a"] == "vdd"
-    net, _, _ = schematic.netlist(s, silicon._common({}, {"corner": "tt", "temp_c": 27, "vdd": 1.8, "trials": 1, "seed": 1}), False)
+    net, _, _ = _netlist(s)
     assert ".ic v(vdd)=1" in net
 
 

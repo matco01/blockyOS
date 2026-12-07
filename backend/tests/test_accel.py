@@ -10,6 +10,8 @@ import pytest
 from app import accel, config, layout
 
 needs_iverilog = pytest.mark.skipif(shutil.which("iverilog") is None, reason="Icarus Verilog is not installed")
+# On sky130 the default memories are its SRAM macros.
+needs_macros = pytest.mark.skipif(not accel.memlib.macros(), reason="the sky130 SRAM macros are not installed")
 
 
 def _mats(M, K, N, wb, ab, seed=0):
@@ -91,6 +93,7 @@ def test_closed_form_cost_matches_the_exact_schedule_without_stalls(dataflow):
         assert fast["stall_cycles"] == 0 and exact["stall_cycles"] <= 2
 
 
+@needs_macros
 def test_scale_uses_the_measured_tile(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "DATA_DIR", tmp_path)
     tile = {"key": "systolic-ws-int8", "kind": "systolic", "rows": 4, "cols": 4, "fmax_hz": 2e8, "area_per_pe_um2": 2000.0,
@@ -173,6 +176,7 @@ def test_memories_from_the_process_kit():
     assert mem["area_um2"] == pytest.approx(8 * m["area_um2"])
 
 
+@needs_macros
 def test_weights_and_activations_stay_on_chip_when_they_fit(monkeypatch, tmp_path):
     monkeypatch.setattr(config, "DATA_DIR", tmp_path)
     monkeypatch.setattr(accel, "workload", _fake_workload())
