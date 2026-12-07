@@ -148,6 +148,7 @@ def test_near_memory_chip_runs_a_network_from_its_banks(monkeypatch, tmp_path, s
 
 
 @needs_iverilog
+@needs_macros
 def test_custom_unit_runs_and_is_checked(monkeypatch, tmp_path):
     monkeypatch.setattr(config, "DATA_DIR", tmp_path)
     monkeypatch.setattr(accel, "workload", _fake_workload(wb=4, ab=4))
