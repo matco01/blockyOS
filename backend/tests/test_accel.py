@@ -236,3 +236,14 @@ def test_scaling_check_measures_how_well_the_smallest_tile_predicts(tmp_path, mo
     assert s["worst_prediction_error"]["fmax"] == pytest.approx(1 / 0.81 - 1)
     with pytest.raises(ValueError, match="from 2 to 8"):
         accel.scaling_check({"sides": [2, 16]})
+
+
+def test_full_chip_counts_the_wait_between_layers(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    tile = {"key": "systolic-ws-int8", "kind": "systolic", "rows": 4, "cols": 4, "fmax_hz": 2e8, "area_per_pe_um2": 2000.0,
+            "pj_per_pe_cycle_active": {"mean": 1.0, "values": [1.0]}, "pj_per_pe_cycle_idle": 0.1}
+    (tmp_path / "accel").mkdir()
+    (tmp_path / "accel" / "tile-systolic-ws-int8.json").write_text(json.dumps(tile))
+    r = accel.scale({"rows": 64, "batch": 8, "model": "transformer", "mem_source": "textbook"})
+    assert r["time_share"]["between layers (draining, activation unit)"] > 0
+    assert sum(r["time_share"].values()) == pytest.approx(1.0)

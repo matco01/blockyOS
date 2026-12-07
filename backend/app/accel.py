@@ -1226,6 +1226,14 @@ def scaling_csv(r: dict) -> str:
 
 # ---------- Scaling the measured tile to a full chip ----------
 
+def layer_sync_cycles(M: int, N: int, c: dict) -> int:
+    """Between two layers, the next can't start until the last one's results are final: the array drains (R + C - 2
+    cycles from the last input to the last result) and the activation unit passes all M x N outputs to the buffer, at
+    `vector_width` values per cycle (default: the array's width, one output row per cycle)."""
+    w = int(c.get("vector_width") or c["cols"])
+    return c["rows"] + c["cols"] - 2 + math.ceil(M * N / w)
+
+
 def _matrix_cost(M: int, K: int, N: int, c: dict) -> dict:
     """One matrix multiply on the full array, in closed form (steady state: every tile's traffic overlaps with the
     previous tile's compute; a tile waits only for what doesn't fit in that time)."""
@@ -1317,10 +1325,12 @@ def scale(body: dict) -> dict:
              "weight_kb": weight_kb, "act_kb": act_kb, "out_kb": out_kb, "dram_bytes_per_cycle": dram_gbps * 1e9 / f,
              "weights_resident": resident}
         acc = {"compute_cycles": 0.0, "stall_cycles": 0.0, "dram_bytes": 0.0, "sram_bytes": 0.0, "macs": 0.0}
+        sync = 0.0
         for m in cnt["tiles"]:
             r = _matrix_cost(B, m["in"], m["out"], c)
             for k in acc:
                 acc[k] += r[k] * (m.get("experts_used") or 1)
+            sync += layer_sync_cycles(B, m["out"], c) * (m.get("experts_used") or 1)
         kv_cycles = kv_bytes / c["dram_bytes_per_cycle"]
         busy, waiting = acc["compute_cycles"], acc["stall_cycles"]
         sram_pj = acc["sram_bytes"] * sram["pj_per_byte"]
@@ -1328,7 +1338,7 @@ def scale(body: dict) -> dict:
         mems_area = sram["area_um2"]
         what = f"Systolic {side}×{cols} {fmt} ({DATAFLOWS[c['dataflow']]})"
         times = {"array (filling, computing, draining)": busy, "waiting for weights and activations": waiting,
-                 "reading the KV cache / state": kv_cycles}
+                 "between layers (draining, activation unit)": sync, "reading the KV cache / state": kv_cycles}
         weights_where = "kept in on-chip SRAM" if resident else "streamed from DRAM every token (they don't fit on chip)"
         mem_desc = {"SRAM": _mem_summary({"s": sram})["s"]}
     elif arch == "nmc":

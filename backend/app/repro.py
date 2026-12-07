@@ -67,7 +67,7 @@ def _layers(app: dict, ratio: float) -> list[tuple[int, int, int]]:
     return [(app["batch"], K, N)] * app["fc_layers"]
 
 
-def _predict(app: dict, ratio: float) -> dict:
+def _predict(app: dict, ratio: float, sync: bool = True) -> dict:
     c = _config()
     cyc = streaming = stall = macs = 0
     for i, (M, K, N) in enumerate(_layers(app, ratio)):
@@ -75,7 +75,7 @@ def _predict(app: dict, ratio: float) -> dict:
         ci = {**c, "inputs_on_chip": True, "outputs_on_chip": True}
         steps, tail = accel.plan(M, K, N, ci)
         s = accel.summarize(steps, tail, ci, M, K, N)
-        cyc += s["cycles"]
+        cyc += s["cycles"] + (accel.layer_sync_cycles(M, N, ci) if sync else 0)
         # Active: cycles with inputs streaming through the array (one row of a tile's inputs per cycle), as the TPU's
         # counter counts them; a tile's pipeline fill and drain overlap the next tile's on the TPU.
         streaming += sum(st["mc"] for st in steps)
@@ -96,6 +96,7 @@ def tpu_v1() -> dict:
     rows = []
     for name, app in APPS.items():
         by_shape = {k: _predict(app, r) for k, r in SHAPES.items()}
+        no_sync = _predict(app, 1.0, sync=False)
         tops = [p["tops"] for p in by_shape.values()]
         mid = by_shape["square"]
         m = app["measured"]
@@ -105,6 +106,7 @@ def tpu_v1() -> dict:
             "predicted": {"tops": mid["tops"], "tops_min": min(tops), "tops_max": max(tops),
                           "array_active": mid["array_active"], "weight_stall": mid["weight_stall"], "useful_macs": mid["useful_macs"]},
             "by_shape": by_shape,
+            "tops_without_layer_sync": no_sync["tops"],
             "error": (mid["tops"] - m["tops"]) / m["tops"],
             # Table 3 rows 1 to 8 are performance counters, row 9 production measurements ("not perfectly consistent"):
             # the throughput the useful-multiply-add counter implies, and Blocky's error against it.
@@ -120,13 +122,16 @@ def tpu_v1() -> dict:
         "mean_abs_error": sum(errs) / len(errs), "max_abs_error": max(errs),
         "mean_abs_error_vs_counters": sum(errs_c) / len(errs_c), "max_abs_error_vs_counters": max(errs_c),
         "method": "Blocky's systolic schedule (accel.plan: weight-stationary tiles, the next tile's weights loading over "
-                  "DRAM while the current one computes, a stall for whatever doesn't arrive in time) with the TPU's "
+                  "DRAM while the current one computes, a stall for whatever doesn't arrive in time; between layers, "
+                  "the wait for the array to drain and the activation unit to pass every output, at one 256-value row "
+                  "per cycle, the array's width, since the paper doesn't give the unit's width) with the TPU's "
                   "array, clock, Weight Memory bandwidth and buffers. Each workload's weights split evenly over its "
                   "fully connected layers; the predicted value is for square layers, the range over three shapes. "
                   "Error = (predicted - measured) / measured. Shares of cycles against Table 3: active = cycles with "
                   "inputs streaming into the array, useful multiply-adds as a share of peak, weight stall = cycles waiting "
                   "for weights from Weight Memory.",
-        "not_modeled": "the TPU's non-matrix work (activation functions, vector layers in the LSTMs, pooling), its "
+        "not_modeled": "the rest of the TPU's non-matrix time (the LSTMs' vector layers, whose sizes aren't "
+                       "published; synchronization beyond the wait between layers), its "
                        "pipeline (RAW) stalls and PCIe input stalls, which Table 3 counts as non-matrix cycles; weight "
                        "shifting is modeled as hidden behind the previous tile (the paper measured 13 to 17 % of cycles "
                        "spent shifting); host overhead (excluded in Table 3 too).",
@@ -140,11 +145,12 @@ def tpu_v1_csv() -> str:
     w.writerow(["app", "weights", "fc_layers", "batch", "measured_tops", "predicted_tops_square", "predicted_tops_min",
                 "predicted_tops_max", "error", "error_min", "error_max", "roofline_tops", "measured_array_active",
                 "predicted_array_active", "measured_useful_macs", "predicted_useful_macs", "measured_weight_stall",
-                "predicted_weight_stall", "measured_non_matrix", "tops_from_counters", "error_vs_counters"])
+                "predicted_weight_stall", "measured_non_matrix", "tops_from_counters", "error_vs_counters",
+                "predicted_tops_without_layer_sync"])
     for a in r["apps"]:
         m, p = a["measured"], a["predicted"]
         w.writerow([a["app"], a["weights"], a["fc_layers"], a["batch"], m["tops"], p["tops"], p["tops_min"], p["tops_max"],
                     a["error"], *a["error_range"], a["roofline_tops"], m["array_active"], p["array_active"],
                     m["useful_macs"], p["useful_macs"], m["weight_stall"], p["weight_stall"], m["non_matrix"],
-                    a["tops_from_counters"], a["error_vs_counters"]])
+                    a["tops_from_counters"], a["error_vs_counters"], a["tops_without_layer_sync"]])
     return out.getvalue()

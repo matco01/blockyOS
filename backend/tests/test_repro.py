@@ -39,3 +39,13 @@ def test_layers_hold_the_published_weights():
             layers = repro._layers(app, ratio)
             assert len(layers) == app["fc_layers"] and all(m == app["batch"] for m, _, _ in layers)
             assert sum(k * n for _, k, n in layers) == pytest.approx(app["weights"], rel=0.002)
+
+
+def test_the_wait_between_layers():
+    from app import accel
+    c = {"rows": 256, "cols": 256}
+    # Drain 256 + 256 - 2 cycles, then 200 x 2000 outputs at 256 per cycle (1563 cycles, rounded up).
+    assert accel.layer_sync_cycles(200, 2000, c) == 510 + 1563
+    assert accel.layer_sync_cycles(200, 2000, {**c, "vector_width": 512}) == 510 + 782
+    for a in repro.tpu_v1()["apps"]:
+        assert a["predicted"]["tops"] < a["tops_without_layer_sync"]

@@ -9,8 +9,10 @@ with each release. Results are only comparable within one protocol version.
 ### Added
 - **Checked against a real chip: Google TPU v1.** Blocky's systolic schedule, run with the TPU's array, clock, weight
   memory and buffers on the paper's four fully connected workloads (Jouppi et al., ISCA 2017), against the throughput and
-  cycle shares measured on the chip: within +6 % to +15 % on MLP0, MLP1 and LSTM0, +123 % on LSTM1 (whose measured
-  throughput is also far below what the paper's own counters imply). Layer shapes aren't published: the spread over three
+  cycle shares measured on the chip: within +1 % to +13 % on MLP0, MLP1 and LSTM0, +114 % on LSTM1 (whose measured
+  throughput is also far below what the paper's own counters imply). Between layers the array waits for the last
+  results to drain and pass the activation unit (the paper's "delay slot"); that wait comes from the array's size and
+  isn't fitted to the measurements. Without it the errors were +6 % to +123 %. Layer shapes aren't published: the spread over three
   shapes is shown. The two CNNs aren't reproduced (their layers aren't given). Accelerator level, "vs. real chips"; CSV.
 - **Does a small tile predict a big one?** The systolic tile built for real at 2×2, 4×4 and 8×8 (without replacing the
   chip's tile), and the error of the smallest one's prediction of the others' area, clock and energy; the full-chip
