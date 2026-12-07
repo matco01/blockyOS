@@ -216,8 +216,8 @@ def test_reram_wan2022_spread_at_a_measured_time():
     # NeuRRAM fit (AIHWKit ReRamWan2022NoiseModel) at g_max = 40 µS, by hand: 1 day after programming, at G = g_max the
     # spread is 0.701 + 22.086 - 50.773 + 47.095 - 16.458 = 2.651 µS; at G = 0 it is 0.701 µS.
     c = chip(g_max_us=40.0, prog_noise={"model": "reram-wan2022"}, drift={"model": "reram-wan2022"}, t_seconds=86400.0)
-    assert float(c.sig_prog(torch.tensor([40.0]))) == pytest.approx(1.103)
-    assert float(c.wan(torch.tensor([40.0]), 86400.0)) == pytest.approx(2.651)
+    assert float(c.sig_prog(torch.tensor([40.0]))) == pytest.approx(1.103, rel=1e-5)   # float32
+    assert float(c.wan(torch.tensor([40.0]), 86400.0)) == pytest.approx(2.651, rel=1e-5)
     _, w = c.devices(torch.full((1, 400_000), 1.0), gen(5))
     g = w * 40.0
     # a fresh draw around the target (not around the programmed value); the negative device is clipped at 0
