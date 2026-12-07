@@ -9,10 +9,9 @@ numbers and names (letters, digits, underscore). Nothing a user types reaches it
 """
 import math
 import re
-import shutil
 from concurrent.futures import ThreadPoolExecutor
 
-from . import silicon
+from . import config, silicon
 
 MAX_PARTS, MAX_WIRES, MAX_PROBES, MAX_POINTS = 400, 1200, 8, 1500
 NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,15}$")
@@ -332,5 +331,5 @@ def _thin(out: dict) -> dict:
 
 
 def status() -> dict:
-    return {"ready": silicon.status()["ready"] and bool(shutil.which("ngspice")), "pins": PINS}
+    return {"ready": silicon.status()["ready"] and bool(config.tool("ngspice")), "pins": PINS}
 

@@ -18,7 +18,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -62,7 +61,7 @@ def osdi() -> Path | None:
 
 
 def status() -> dict:
-    ok = bool(shutil.which("ngspice") and osdi() and (_asap7() / "models" / "7nm_TT_160803.pm").is_file())
+    ok = bool(config.tool("ngspice") and osdi() and (_asap7() / "models" / "7nm_TT_160803.pm").is_file())
     return {"ready": ok, "install": None if ok else "rerun the installer (it adds OpenVAF, BSIM-CMG and ASAP7's transistor models)"}
 
 
@@ -91,7 +90,7 @@ def _fet(name: str, d: str, g: str, s: str, b: str, model: str, fins: int) -> st
 def _run(cir: str, timeout: int = 900) -> dict[str, float]:
     with tempfile.TemporaryDirectory(prefix="blocky-finfet-") as d:
         Path(d, "c.cir").write_text(cir)
-        p = subprocess.run(["ngspice", "-b", "c.cir"], cwd=d, capture_output=True, text=True, timeout=timeout)
+        p = subprocess.run([config.tool("ngspice") or "ngspice", "-b", "c.cir"], cwd=d, capture_output=True, text=True, timeout=timeout)
     out = {}
     for m in re.finditer(r"^(\w+)\s*=\s*([-\d.eE+]+)", p.stdout, re.M):
         out[m.group(1)] = float(m.group(2))

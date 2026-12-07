@@ -23,13 +23,14 @@ import math
 import os
 import random
 import re
-import shutil
 import subprocess
 import tempfile
 import time
 import zlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+from . import config
 
 T0 = 20.0                                   # s, AIHWKit t_0
 T_READ = 250e-9                             # s, AIHWKit t_read
@@ -318,7 +319,7 @@ def control(copies: int, R: int, ncols: int) -> str:
 
 
 def ngspice() -> str | None:
-    return shutil.which("ngspice")
+    return config.tool("ngspice")
 
 
 _VER: dict = {}

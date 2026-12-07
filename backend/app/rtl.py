@@ -16,7 +16,7 @@ import tempfile
 from pathlib import Path
 
 from . import process as processes
-from . import silicon
+from . import config, silicon
 
 LIB = "sky130_fd_sc_hd"
 CORNER_LIB = "sky130_fd_sc_hd__tt_025C_1v80.lib"
@@ -38,8 +38,8 @@ def _openroad() -> str | None:
 def status(process: str = "sky130") -> dict:
     pr = processes.get(process)
     lib = Path(pr["liberty"])
-    return {"yosys": shutil.which("yosys"), "iverilog": shutil.which("iverilog"), "liberty": str(lib) if lib.is_file() else None,
-            "openroad": _openroad(), "ready": bool(shutil.which("yosys") and pr["ready"]), "process": process,
+    return {"yosys": config.tool("yosys"), "iverilog": shutil.which("iverilog"), "liberty": str(lib) if lib.is_file() else None,
+            "openroad": _openroad(), "ready": bool(config.tool("yosys") and pr["ready"]), "process": process,
             "processes": processes.catalog(), "install": None if pr["ready"] else pr["install"]}
 
 
@@ -146,7 +146,7 @@ def yosys(verilog: str, top: str, d: str, timeout: int = 1800, process: str = "s
         "read_verilog -sv design.v", f"synth -flatten -top {top}", f"dfflibmap -liberty {lib} {dont}",
         f"abc -liberty {lib} {dont} -script {abc}", "opt_clean -purge", f"stat -liberty {lib}", "write_verilog -noattr netlist.v"])
     Path(d, "synth.ys").write_text(script)
-    p = _run(["yosys", "-q", "-l", "yosys.log", "-s", "synth.ys"], d, timeout=timeout)
+    p = _run([config.tool("yosys") or "yosys", "-q", "-l", "yosys.log", "-s", "synth.ys"], d, timeout=timeout)
     log = Path(d, "yosys.log").read_text() if Path(d, "yosys.log").is_file() else p.stdout + p.stderr
     if p.returncode:
         raise ValueError("Yosys: " + ("\n".join(ln for ln in log.splitlines() if "ERROR" in ln or "error" in ln)[-600:] or log[-600:]))

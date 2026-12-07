@@ -184,6 +184,11 @@ with each release. Results are only comparable within one protocol version.
   from the device itself.
 
 ### Fixed
+- **Synthesis and 7 nm transistors on a fresh Ubuntu 24.04.** Ubuntu's Yosys (0.33) lacks options the synthesis
+  script uses, and its ngspice (42) has no OSDI, which the 7 nm BSIM-CMG models need. The installer now adds Yosys from
+  conda-eda beside OpenROAD (`<prefix>/eda`) and builds ngspice 47 with OSDI into `<prefix>/ngspice`; Blocky prefers
+  those copies (`config.tool`, or `BLOCKY_YOSYS` / `BLOCKY_NGSPICE`). Tests that need the sky130 kit or its SRAM macros
+  skip without them.
 - CI failed at random: the display check's cache treated "never checked" as checked at boot time, so on a freshly
   booted machine (CI runners) it skipped the check for its first minute. Failing tests now also appear as annotations,
   and the workflow uses current action versions.

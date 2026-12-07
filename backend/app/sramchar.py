@@ -102,7 +102,7 @@ def characterize(macro: str = "sky130_sram_1kbyte_1rw1r_32x256_8", timeout: int 
     lines += [f".tran 0.02n {cyc * PERIOD_NS + PERIOD_NS / 2:g}n", ".control", "run", *meas, ".endc", ".end"]
     with tempfile.TemporaryDirectory(prefix="blocky-sramchar-") as d:
         Path(d, "c.cir").write_text("\n".join(lines))
-        p = subprocess.run(["ngspice", "-b", "c.cir"], cwd=d, capture_output=True, text=True, timeout=timeout)
+        p = subprocess.run([config.tool("ngspice") or "ngspice", "-b", "c.cir"], cwd=d, capture_output=True, text=True, timeout=timeout)
     vals = {mm.group(1): float(mm.group(2)) for mm in re.finditer(r"^(\w+)\s*=\s*([-\d.eE+]+)", p.stdout, re.M)}
     if "q2" not in vals:
         raise RuntimeError("ngspice didn't finish the macro: " + (p.stderr or p.stdout)[-800:])

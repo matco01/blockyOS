@@ -13,7 +13,7 @@ import math
 import threading
 import time
 
-from . import archlab, db, rtl, schematic, silicon
+from . import archlab, config, db, rtl, schematic, silicon
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS hw_studies (
@@ -428,15 +428,14 @@ def to_csv(s: dict) -> str:
 
 def methods(s: dict) -> str:
     """A methods paragraph from the study's own spec: what was simulated, with what, how many chips, which statistics."""
-    import shutil
     import subprocess
     spec = s["spec"]
     kind = spec["kind"]
     base = spec.get("base") or {}
     ng = ""
-    if shutil.which("ngspice"):
+    if config.tool("ngspice"):
         try:
-            ng = subprocess.run(["ngspice", "--version"], capture_output=True, text=True, timeout=10).stdout.split("\n")[1].strip(" *")
+            ng = subprocess.run([config.tool("ngspice") or "ngspice", "--version"], capture_output=True, text=True, timeout=10).stdout.split("\n")[1].strip(" *")
         except (OSError, IndexError, subprocess.SubprocessError):
             ng = "ngspice"
     tool = {"schematic": f"{ng or 'ngspice'} with the SkyWater sky130 primitive device models (sky130_fd_pr, BSIM4)",

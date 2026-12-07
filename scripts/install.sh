@@ -125,17 +125,43 @@ if [[ -d "$A7/lib" && ! -f "$VA/bsimcmg.osdi" ]]; then
   ) || echo "    (7 nm transistor simulation not installed: 7 nm memories fall back to textbook values)"
 fi
 
-echo "==> OpenROAD (Chip Studio's real layouts; skipped if offline)"
-# Not packaged for Ubuntu, and its prebuilt releases target older versions: the conda-eda build (litex-hub), installed
-# with micromamba into its own folder, apart from the system.
-if [[ ! -x "$PREFIX/eda/bin/openroad" ]]; then
-  MM="$PREFIX/eda-bin/bin/micromamba"
+echo "==> OpenROAD and Yosys (Chip Studio's real layouts and synthesis; skipped if offline)"
+# OpenROAD isn't packaged for Ubuntu, and its prebuilt releases target older versions; Ubuntu 24.04's Yosys (0.33) lacks
+# options the synthesis script uses. Both from the conda-eda builds (litex-hub), installed with micromamba into their own
+# folder, apart from the system. Blocky prefers this Yosys over the system's.
+MM="$PREFIX/eda-bin/bin/micromamba"
+if [[ ! -x "$PREFIX/eda/bin/openroad" || ! -x "$PREFIX/eda/bin/yosys" ]]; then
   mkdir -p "$PREFIX/eda-bin"
   { [[ -x "$MM" ]] || { curl -fsSL -o "$PREFIX/eda-bin/micromamba.tar.bz2" https://micro.mamba.pm/api/micromamba/linux-64/latest \
       && tar -xjf "$PREFIX/eda-bin/micromamba.tar.bz2" -C "$PREFIX/eda-bin" bin/micromamba; }; } \
-    && MAMBA_ROOT_PREFIX="$PREFIX/eda-bin/root" "$MM" create -y -q -p "$PREFIX/eda" -c litex-hub -c conda-forge openroad >/dev/null \
+    && { if [[ -d "$PREFIX/eda/conda-meta" ]]; then op=install; else op=create; fi
+         MAMBA_ROOT_PREFIX="$PREFIX/eda-bin/root" "$MM" "$op" -y -q -p "$PREFIX/eda" -c litex-hub -c conda-forge openroad yosys >/dev/null; } \
+    && MAMBA_ROOT_PREFIX="$PREFIX/eda-bin/root" "$MM" clean -y -q -a >/dev/null \
     && chown -R blocky:blocky "$PREFIX/eda" \
-    || echo "    (OpenROAD not installed: the layout level will say how to add it later)"
+    || echo "    (OpenROAD or Yosys not installed: the layout and synthesis levels will say how to add them later)"
+fi
+
+echo "==> ngspice with OSDI (Chip Studio's 7 nm transistors; a few minutes to build, skipped if offline)"
+# The 7 nm transistors are BSIM-CMG compiled by OpenVAF into an OSDI plugin, which needs ngspice 44 or newer built with
+# OSDI. Ubuntu's package is older and built without it, and conda-forge's is older still: built from the release source
+# into its own folder. Blocky prefers it over the system's ngspice.
+NGSPICE_VERSION=47
+if [[ ! -x "$PREFIX/ngspice/bin/ngspice" ]]; then
+  ( set -e
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq bison flex libreadline-dev >/dev/null
+    W=$(mktemp -d)
+    trap 'rm -rf "$W"' EXIT
+    # SourceForge moves a release to old-releases when the next one comes out.
+    R=https://downloads.sourceforge.net/project/ngspice/ng-spice-rework
+    curl -fsSL -o "$W/ngspice.tar.gz" "$R/$NGSPICE_VERSION/ngspice-$NGSPICE_VERSION.tar.gz" \
+      || curl -fsSL -o "$W/ngspice.tar.gz" "$R/old-releases/$NGSPICE_VERSION/ngspice-$NGSPICE_VERSION.tar.gz"
+    tar -xzf "$W/ngspice.tar.gz" -C "$W"
+    cd "$W/ngspice-$NGSPICE_VERSION"
+    ./configure -q --prefix="$PREFIX/ngspice" --with-x=no --with-readline=yes --enable-osdi --enable-openmp --disable-debug >/dev/null
+    make -s -j"$(nproc)" >/dev/null 2>&1
+    make -s install >/dev/null
+    chown -R blocky:blocky "$PREFIX/ngspice"
+  ) || echo "    (ngspice with OSDI not built: 7 nm transistor simulation stays off; everything else uses the system ngspice)"
 fi
 
 echo "==> Permissions"

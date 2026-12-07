@@ -655,7 +655,8 @@ memory (still textbook values) is now nearly all of it. Measuring 7 nm memory is
 ## Stage 10: memories measured, at both processes (built)
 
 - **7 nm transistors in ngspice** (`backend/app/finfet.py`): ASAP7's BSIM-CMG cards (asap7_pdk_r1p7) run on Berkeley's
-  BSIM-CMG 111.2.1 Verilog-A, compiled by OpenVAF-Reloaded into an ngspice OSDI plugin (`<prefix>/eda-va`). ASAP7's
+  BSIM-CMG 111.2.1 Verilog-A, compiled by OpenVAF-Reloaded into an ngspice OSDI plugin (`<prefix>/eda-va`; it needs ngspice 44 or newer built with
+  OSDI, which the installer builds into `<prefix>/ngspice`). ASAP7's
   cards are for version 107; the two 107 switches 111 dropped (COREMOD, CAPMOD) are ignored. **Validated**: ASAP7's
   extracted INVx1 (Calibre xACT parasitics) against the cell library's delay tables: 9 % mean error over 9 table points
   (21 % at most, at the slowest input edge), Blocky's simulation about 8 % slow throughout.

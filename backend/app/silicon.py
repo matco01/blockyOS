@@ -13,7 +13,6 @@ library (the same model files, fewer of them) is written once per corner and loa
 import math
 import os
 import re
-import shutil
 import statistics
 import subprocess
 import tempfile
@@ -47,7 +46,7 @@ def _ngspice_dir() -> Path:
 
 
 def status() -> dict:
-    ng = shutil.which("ngspice")
+    ng = config.tool("ngspice")
     pdk = _ngspice_dir()
     ok = pdk.joinpath("all.spice").is_file()
     return {"ngspice": ng, "pdk": "sky130A" if ok else None, "pdk_root": str(pdk_root()), "ready": bool(ng and ok),
@@ -117,7 +116,7 @@ def _header(title, s, mismatch):
 def _run(netlist: str, seed: int, timeout=120, files: tuple[str, ...] = ()) -> dict:
     """Runs ngspice in batch mode; returns every `meas` result by name (lower case). A failed measurement is NaN.
     `files`: data files the netlist writes (`wrdata`), returned as rows of numbers under "__files__"."""
-    if not shutil.which("ngspice"):
+    if not config.tool("ngspice"):
         raise RuntimeError("ngspice isn't installed (sudo apt install ngspice).")
     data: dict[str, list[list[float]]] = {}
     with tempfile.TemporaryDirectory(prefix="blocky-si-") as d:
@@ -127,7 +126,7 @@ def _run(netlist: str, seed: int, timeout=120, files: tuple[str, ...] = ()) -> d
             # One thread per ngspice: trials already run in parallel, and nested threads only fight for the cores.
             env = {**os.environ, "OMP_NUM_THREADS": "1"}
             with _NGSPICE_SLOTS:
-                p = subprocess.run(["ngspice", "-b", str(cir)], capture_output=True, text=True, timeout=timeout, cwd=d, env=env)
+                p = subprocess.run([config.tool("ngspice") or "ngspice", "-b", str(cir)], capture_output=True, text=True, timeout=timeout, cwd=d, env=env)
         except subprocess.TimeoutExpired:
             raise RuntimeError("ngspice took too long") from None
         for name in files:
@@ -639,14 +638,14 @@ def sar_adc(body: dict) -> dict:
 
 def _run_print(netlist: str, seed: int) -> dict[str, float]:
     """Runs an operating-point netlist and collects `print` results (`name = value`) by name, lower case."""
-    if not shutil.which("ngspice"):
+    if not config.tool("ngspice"):
         raise RuntimeError("ngspice isn't installed (sudo apt install ngspice).")
     with tempfile.TemporaryDirectory(prefix="blocky-si-") as d:
         cir = Path(d) / "c.cir"
         cir.write_text(netlist.replace("{SEED}", str(seed)))
         try:
             with _NGSPICE_SLOTS:
-                p = subprocess.run(["ngspice", "-b", str(cir)], capture_output=True, text=True, timeout=120, cwd=d,
+                p = subprocess.run([config.tool("ngspice") or "ngspice", "-b", str(cir)], capture_output=True, text=True, timeout=120, cwd=d,
                                    env={**os.environ, "OMP_NUM_THREADS": "1"})
         except subprocess.TimeoutExpired:
             raise RuntimeError("ngspice took too long") from None
