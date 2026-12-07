@@ -179,3 +179,34 @@ def test_api(http_client, monkeypatch):
     assert r.status_code == 200 and r.headers["content-type"].startswith("text/csv")
     r = http_client.post("/api/circuit/sweep", json={"key": "v_read", "values": [0.1, 0.2], "spec": spec()})
     assert r.status_code == 200 and len(r.json()["points"]) == 2
+
+
+WAN = {"prog_noise": {"model": "reram-wan2022"}, "drift": {"model": "reram-wan2022"}, "read_noise": None}
+
+
+def test_reram_wan2022_constants():
+    # The NeuRRAM fit (AIHWKit ReRamWan2022NoiseModel), evaluated by hand from its coefficients at g_max = 40 µS.
+    s = cl.check(spec(g_max_us=40.0, t_seconds=86400, **WAN))
+    assert cl.sig_prog(s, 0.0) == pytest.approx(0.348)
+    assert cl.sig_prog(s, 20.0) == pytest.approx(2.0229375)
+    assert cl.sig_prog(s, 40.0) == pytest.approx(1.103)
+    assert cl._wan(s, 40.0, 86400.0) == pytest.approx(2.651)
+    # The fit is in µS at 40 µS: it scales with g_max.
+    assert cl.sig_prog(cl.check(spec(g_max_us=20.0, t_seconds=86400, **WAN)), 10.0) == pytest.approx(2.0229375 / 2)
+
+
+def test_reram_wan2022_only_where_it_was_measured():
+    with pytest.raises(ValueError, match="1 s, 1 day and 2 days"):
+        cl.check(spec(t_seconds=3600, **WAN))
+    with pytest.raises(ValueError, match="No read noise"):
+        cl.check(spec(**{**WAN, "read_noise": {"model": "reram-wan2022"}}))
+    r = cl.simulate(spec(t_seconds=86400, trials=4, seed=3, curve=True, **WAN), spice=False)
+    assert [p["t"] for p in r["curve"]["points"]] == [1.0, 86400.0, 172800.0]
+    assert r["summary"]["error"]["mean"] > 0 and not r["deterministic"]
+    # Same seed, same chips; each device's deviation at a time is the same on every read of that time.
+    again = cl.simulate(spec(t_seconds=86400, trials=4, seed=3, curve=True, **WAN), spice=False)
+    assert again["trials"][0]["devices"] == r["trials"][0]["devices"]
+    s = cl.check(spec(t_seconds=86400, **WAN))
+    arr = cl.program(s, 0)
+    assert cl.read(s, arr, 86400.0, 0, 0) == cl.read(s, arr, 86400.0, 0, 1)
+    assert cl.read(s, arr, 86400.0, 0, 0) != cl.read(s, arr, 172800.0, 0, 0)

@@ -1,6 +1,9 @@
 """The accelerator: its schedule, the generated RTL run on real numbers (systolic array, both dataflows; the vector
 core), the closed-form full-chip cost against the exact schedule, and scaling from a measured tile."""
+import csv
+import io
 import json
+import math
 import random
 import shutil
 import tempfile
@@ -203,3 +206,33 @@ def test_full_chip_of_every_architecture(tmp_path, monkeypatch, arch, key):
     assert one["tokens_per_s"] > 0 and many["tokens_per_s"] > one["tokens_per_s"]
     if arch == "nmc":
         assert one["weights_resident"] and "banks" in one["weights_where"]
+
+
+def test_scaling_check_measures_how_well_the_smallest_tile_predicts(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    built = []
+
+    def fake_tile(body, progress=lambda s: None, save=True):
+        # Per-unit area constant; per-unit energy grows as units^0.1; the clock slows 10 % per doubling of the side.
+        n = body["rows"] * body["cols"]
+        built.append((body["rows"], save))
+        return {"units": n, "cell_area_um2": 1000.0 * n, "area_per_pe_um2": 1000.0, "fmax_hz": 1e8 * 0.9 ** math.log2(body["rows"] / 2),
+                "period_ns": 10 / 0.9 ** math.log2(body["rows"] / 2), "pj_per_pe_cycle_active": {"mean": n ** 0.1, "ci95": 0.01},
+                "pj_per_pe_cycle_idle": 0.1, "pj_per_mac": {"mean": 1.0}, "check": {"results_checked": 10, "mismatches": 0},
+                "worst_slack_ns": 0.1}
+    monkeypatch.setattr(accel, "build_tile", fake_tile)
+    r = accel.scaling_check({"sides": [8, 2, 4]})
+    assert built == [(2, False), (4, False), (8, False)]           # smallest first, and the chip's own tile untouched
+    big = r["tiles"][-1]
+    assert big["prediction_error"]["area"] == pytest.approx(0.0)
+    assert big["prediction_error"]["energy_per_cycle"] == pytest.approx(4 ** 0.1 / 64 ** 0.1 - 1)
+    assert big["prediction_error"]["fmax"] == pytest.approx(1 / 0.81 - 1)
+    assert r["trend"]["energy_per_pe_cycle"] == pytest.approx(0.1) and r["trend"]["area_per_pe"] == pytest.approx(0.0)
+    assert accel.scaling_cached("ws", "int8") == r
+    rows = list(csv.reader(io.StringIO(accel.scaling_csv(r))))
+    assert rows[0][0] == "side" and [x[0] for x in rows[1:]] == ["2", "4", "8"]
+    s = accel._scaling_summary("systolic", "ws", "int8", "sky130", 128 * 128)
+    assert s["run"] and s["extrapolation_factor"] == 128 * 128 / 64
+    assert s["worst_prediction_error"]["fmax"] == pytest.approx(1 / 0.81 - 1)
+    with pytest.raises(ValueError, match="from 2 to 8"):
+        accel.scaling_check({"sides": [2, 16]})

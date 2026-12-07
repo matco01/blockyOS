@@ -985,7 +985,7 @@ def tiles() -> list[dict]:
     return out
 
 
-def build_tile(body: dict, progress=lambda s: None) -> dict:
+def build_tile(body: dict, progress=lambda s: None, save: bool = True) -> dict:
     """One tile, really: synthesized onto sky130 cells, its gates run on several batches of real data (results checked),
     placed and routed with OpenROAD, and its power from each batch's switching and with the inputs idle."""
     kind = body.get("kind", "systolic")
@@ -1103,9 +1103,125 @@ def build_tile(body: dict, progress=lambda s: None) -> dict:
            "verilog": v, "built_at": time.time(),
            "method": f"{windows} batches of {per} real test inputs; each batch's switching of every net (gate-level simulation, zero "
                      "delay: no glitches) gives one power figure on the same placed and routed tile; idle = inputs still, clock running."}
-    _tile_dir().mkdir(parents=True, exist_ok=True)
-    (_tile_dir() / f"tile-{key}.json").write_text(json.dumps(res))
+    if save:
+        _tile_dir().mkdir(parents=True, exist_ok=True)
+        (_tile_dir() / f"tile-{key}.json").write_text(json.dumps(res))
     return res
+
+
+# ---------- Does the tile scale? ----------
+
+SCALING_SIDES = (2, 4, 8)
+
+
+def _slope(xs: list[float], ys: list[float]) -> float | None:
+    """Least-squares slope of log y against log x: per-unit cost growing as units^slope (0: scales linearly)."""
+    pts = [(math.log(x), math.log(y)) for x, y in zip(xs, ys) if x and y and x > 0 and y > 0]
+    if len(pts) < 2:
+        return None
+    mx, my = sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts)
+    den = sum((p[0] - mx) ** 2 for p in pts)
+    return sum((p[0] - mx) * (p[1] - my) for p in pts) / den if den else None
+
+
+def scaling_path(dataflow: str, fmt: str, process: str = "sky130") -> Path:
+    return _tile_dir() / f"scaling-{tile_key('systolic', dataflow, fmt, process)}.json"
+
+
+def scaling_cached(dataflow: str = "ws", fmt: str = "int8", process: str = "sky130") -> dict | None:
+    p = scaling_path(dataflow, fmt, process)
+    return json.loads(p.read_text()) if p.is_file() else None
+
+
+def scaling_check(body: dict, progress=lambda s: None) -> dict:
+    """The full chip is the measured tile repeated (`scale`): per unit, its area, energy and clock are taken as fixed.
+    This builds the systolic tile for real at several sizes (synthesis, gate-level runs on real data, OpenROAD) and
+    measures how well the smallest predicts the others, the way `scale` predicts a full chip."""
+    sides = body.get("sides") or list(SCALING_SIDES)
+    if not (isinstance(sides, list) and 2 <= len(sides) <= 4 and all(isinstance(x, int) and 2 <= x <= 8 for x in sides)):
+        raise ValueError("sides: 2 to 4 array sizes, each from 2 to 8")
+    sides = sorted(set(sides))
+    if len(sides) < 2:
+        raise ValueError("sides: at least two different sizes")
+    df = body.get("dataflow", "ws")
+    fmt = body.get("format", "int8")
+    proc = body.get("process", "sky130")
+    if body.get("pe_verilog"):
+        raise ValueError("The scaling check is for Blocky's own units (a custom unit scales the same way: check it as a tile)")
+    rows = []
+    for k, side in enumerate(sides):
+        def step(msg, side=side, k=k):
+            progress(f"{side}x{side} tile ({k + 1} of {len(sides)}): {msg}")
+        t = build_tile({**body, "kind": "systolic", "rows": side, "cols": side, "dataflow": df, "format": fmt, "process": proc}, step, save=False)
+        rows.append({"side": side, "units": t["units"], "cell_area_um2": t["cell_area_um2"], "area_per_pe_um2": t["area_per_pe_um2"],
+                     "fmax_hz": t["fmax_hz"], "period_ns": t["period_ns"], "pj_per_pe_cycle_active": t["pj_per_pe_cycle_active"],
+                     "pj_per_pe_cycle_idle": t["pj_per_pe_cycle_idle"], "pj_per_mac": t["pj_per_mac"], "check": t["check"],
+                     "worst_slack_ns": t["worst_slack_ns"], "cells": t.get("cells")})
+    base = rows[0]
+
+    def err(pred, meas):
+        return (pred - meas) / meas if pred is not None and meas else None
+    for r in rows:
+        u = r["units"]
+        e_meas = r["pj_per_pe_cycle_active"]["mean"] * u
+        r["predicted_from_smallest"] = {
+            "area_um2": base["area_per_pe_um2"] * u, "fmax_hz": base["fmax_hz"],
+            "pj_per_cycle_active": base["pj_per_pe_cycle_active"]["mean"] * u,
+        }
+        r["prediction_error"] = {
+            "area": err(base["area_per_pe_um2"] * u, r["cell_area_um2"]),
+            "fmax": err(base["fmax_hz"], r["fmax_hz"]),
+            "energy_per_cycle": err(base["pj_per_pe_cycle_active"]["mean"] * u, e_meas),
+        }
+    units = [r["units"] for r in rows]
+    res = {"dataflow": df, "format": fmt, "process": proc, "sides": sides, "tiles": rows,
+           "trend": {"area_per_pe": _slope(units, [r["area_per_pe_um2"] for r in rows]),
+                     "energy_per_pe_cycle": _slope(units, [r["pj_per_pe_cycle_active"]["mean"] for r in rows]),
+                     "period": _slope(units, [r["period_ns"] for r in rows])},
+           "built_at": time.time(),
+           "method": "The same systolic tile built for real at each size (synthesis, gate-level simulation on real data with "
+                     "every result checked, OpenROAD placement and routing, power from each input batch's switching). The "
+                     "prediction is what scaling the smallest tile gives: its area and energy per unit times the units, its "
+                     "clock unchanged. Error = (predicted - measured) / measured. Trend: least-squares slope of log(per-unit "
+                     "cost) against log(units): 0 means the per-unit cost doesn't change with size.",
+           "limits": "Sizes up to 8 x 8 (64 units); a full chip has thousands, so the trend is extrapolated past what is "
+                     "measured. Not included: the wires and clock tree between tiles, the memories, and routing congestion "
+                     "at full-chip scale."}
+    p = scaling_path(df, fmt, proc)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(res))
+    return res
+
+
+def _scaling_summary(arch: str, dataflow: str, fmt: str, proc: str, units: int) -> dict | None:
+    """What the scaling check measured for this tile, if it was run: the largest error of the smallest tile's prediction
+    over the sizes built, and how far past them this chip is."""
+    if arch != "systolic":
+        return None
+    r = scaling_cached(dataflow, fmt, proc)
+    if not r:
+        return {"run": False, "note": "Not checked: run the scaling check to measure how well a small tile predicts larger ones."}
+    worst = {k: max((abs(t["prediction_error"][k]) for t in r["tiles"] if t["prediction_error"][k] is not None), default=None)
+             for k in ("area", "fmax", "energy_per_cycle")}
+    biggest = max(t["units"] for t in r["tiles"])
+    return {"run": True, "sides": r["sides"], "worst_prediction_error": worst, "trend": r["trend"],
+            "largest_measured_units": biggest, "extrapolation_factor": units / biggest}
+
+
+def scaling_csv(r: dict) -> str:
+    import csv
+    import io
+    out = io.StringIO()
+    w = csv.writer(out)
+    w.writerow(["side", "units", "cell_area_um2", "area_per_pe_um2", "fmax_hz", "pj_per_pe_cycle_active_mean",
+                "pj_per_pe_cycle_active_ci95", "pj_per_pe_cycle_idle", "pj_per_mac_mean", "results_checked", "mismatches",
+                "predicted_area_um2", "area_error", "fmax_error", "energy_per_cycle_error"])
+    for t in r["tiles"]:
+        a, pe = t["pj_per_pe_cycle_active"], t["prediction_error"]
+        w.writerow([t["side"], t["units"], t["cell_area_um2"], t["area_per_pe_um2"], t["fmax_hz"], a["mean"], a.get("ci95"),
+                    t["pj_per_pe_cycle_idle"], t["pj_per_mac"]["mean"], t["check"]["results_checked"], t["check"]["mismatches"],
+                    t["predicted_from_smallest"]["area_um2"], pe["area"], pe["fmax"], pe["energy_per_cycle"]])
+    return out.getvalue()
 
 
 # ---------- Scaling the measured tile to a full chip ----------
@@ -1301,6 +1417,7 @@ def scale(body: dict) -> dict:
                      "pj_per_pe_cycle_idle": e_idle},
             "design": design,
             "process": proc,
+            "scaling_check": _scaling_summary(arch, body.get("dataflow", "ws"), fmt, proc, units),
             "scope": f"{processes.get(proc)['label']}: logic measured on this process. Per-unit energy and area are the "
                      "tile's, assumed the same in a large chip (no wire or clock-tree growth); memories built from the chosen "
                      "source's blocks. Attention and recurrent state are treated as DRAM traffic at full bandwidth. " + assumed(src, dram_kind)}
@@ -1447,7 +1564,7 @@ _lock = threading.Lock()
 
 
 def start(what: str, body: dict) -> int:
-    fn = {"run": run, "vcore": run_vcore, "tile": build_tile, "compare": compare}.get(what)
+    fn = {"run": run, "vcore": run_vcore, "tile": build_tile, "compare": compare, "scaling": scaling_check}.get(what)
     if fn is None:
         raise ValueError("Unknown accelerator job")
     with _lock:

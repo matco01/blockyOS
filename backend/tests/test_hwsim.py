@@ -210,3 +210,17 @@ def test_end_to_end(tiny):
     assert pcm["calibration"]["chunks"] == 2 and set(pcm["per_kind"]) >= {"q_proj", "down_proj"}
     int4 = simulate(tiny, {"kind": "digital", "weights": {"format": "int4", "group": 32}, "inputs": {"format": "fp16"}})
     assert int4["trials"] == 1 and int4["weight_error"] > 0.01 and int4["calibration"] is None
+
+
+def test_reram_wan2022_spread_at_a_measured_time():
+    # NeuRRAM fit (AIHWKit ReRamWan2022NoiseModel) at g_max = 40 µS, by hand: 1 day after programming, at G = g_max the
+    # spread is 0.701 + 22.086 - 50.773 + 47.095 - 16.458 = 2.651 µS; at G = 0 it is 0.701 µS.
+    c = chip(g_max_us=40.0, prog_noise={"model": "reram-wan2022"}, drift={"model": "reram-wan2022"}, t_seconds=86400.0)
+    assert float(c.sig_prog(torch.tensor([40.0]))) == pytest.approx(1.103)
+    assert float(c.wan(torch.tensor([40.0]), 86400.0)) == pytest.approx(2.651)
+    _, w = c.devices(torch.full((1, 400_000), 1.0), gen(5))
+    g = w * 40.0
+    # a fresh draw around the target (not around the programmed value); the negative device is clipped at 0
+    assert float(g.std()) == pytest.approx(math.sqrt(2.651 ** 2 + 0.701 ** 2 * HALF_NORMAL_VAR), rel=0.01)
+    assert float(g.mean()) == pytest.approx(40.0 - 0.701 / math.sqrt(2 * math.pi), abs=0.02)
+    assert not c.deterministic

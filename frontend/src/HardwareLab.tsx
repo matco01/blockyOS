@@ -33,7 +33,7 @@ const SWEEP_HINT: Record<string, string> = {
 const FORMAT_LABEL: Record<string, string> = { fp16: "FP16 (exact)", int8: "INT8", int4: "INT4", fp8_e4m3: "FP8 E4M3", mxfp4: "MXFP4" };
 const BITS = [0, 2, 3, 4, 5, 6, 7, 8, 10, 12, 16];
 
-type Noise = { model: "pcm" | "constant"; sigma?: number; nu?: number; nu_sd?: number } | null;
+type Noise = { model: "pcm" | "reram-wan2022" | "constant"; sigma?: number; nu?: number; nu_sd?: number } | null;
 
 const pct = (v: number | null | undefined, d = 2) => (v == null ? "–" : `${(v * 100).toFixed(d)}%`);
 const num = (v: number) => (v !== 0 && Math.abs(v) < 0.001 ? v.toExponential(1) : v.toFixed(4));
@@ -210,10 +210,10 @@ function AnalogSettings({ chip, set, cat }: { chip: HwChip; set: (k: string, v: 
           {!cat.times.some((o) => o.seconds === t) && <option value={t}>{timeLabel(t)}</option>}</select>
         <em><Term k="drift">Drift</Term> and read noise grow with time; drift and read noise only act if they're on below.</em></label>
       <label><span>Programming noise</span>
-        <NoisePick value={chip.prog_noise as Noise} onChange={(v) => set("prog_noise", v)} params={[{ key: "sigma", label: "% of G_max", scale: 100, def: 0.02 }]} />
+        <NoisePick reram value={chip.prog_noise as Noise} onChange={(v) => set("prog_noise", v)} params={[{ key: "sigma", label: "% of G_max", scale: 100, def: 0.02 }]} />
         <em>How far a device lands from its target <Term k="conductance">conductance</Term>. PCM: IBM's measured devices (about 1% of G_max at 0, 4% at G_max).</em></label>
       <label><span>Drift</span>
-        <NoisePick value={chip.drift as Noise} onChange={(v) => set("drift", v)}
+        <NoisePick reram value={chip.drift as Noise} onChange={(v) => set("drift", v)}
           params={[{ key: "nu", label: "ν", scale: 1, def: 0.05 }, { key: "nu_sd", label: "± ν", scale: 1, def: 0 }]} />
         <em>G(t) = G₀·((t + 20 s)/20 s)^−ν per device. PCM: ν around 0.05–0.1, larger for small conductances.</em></label>
       <label><span>Read noise</span>
@@ -262,12 +262,13 @@ function AnalogSettings({ chip, set, cat }: { chip: HwChip; set: (k: string, v: 
   );
 }
 
-export function NoisePick({ value, onChange, params: ps }: { value: Noise; onChange: (v: Noise) => void; params: { key: "sigma" | "nu" | "nu_sd"; label: string; scale: number; def: number }[] }) {
+export function NoisePick({ value, onChange, params: ps, reram = false }: { value: Noise; onChange: (v: Noise) => void; params: { key: "sigma" | "nu" | "nu_sd"; label: string; scale: number; def: number }[]; reram?: boolean }) {
   return (
     <div className="ft-row">
       <select className="field select" value={value?.model ?? "off"}
-        onChange={(e) => onChange(e.target.value === "off" ? null : e.target.value === "pcm" ? { model: "pcm" } : { model: "constant", ...Object.fromEntries(ps.map((p) => [p.key, p.def])) })}>
-        <option value="off">off</option><option value="pcm">PCM (measured)</option><option value="constant">constant</option></select>
+        onChange={(e) => onChange(e.target.value === "off" ? null : e.target.value === "pcm" || e.target.value === "reram-wan2022" ? { model: e.target.value } : { model: "constant", ...Object.fromEntries(ps.map((p) => [p.key, p.def])) })}>
+        <option value="off">off</option><option value="pcm">PCM (measured)</option>
+        {reram && <option value="reram-wan2022">ReRAM, NeuRRAM (measured)</option>}<option value="constant">constant</option></select>
       {value?.model === "constant" && ps.map((p) => (
         <span key={p.key} className="hw-num"><input className="field" type="number" step="any" min={0} value={+((value[p.key] ?? p.def) * p.scale).toFixed(6)}
           onChange={(e) => onChange({ ...value, [p.key]: Number(e.target.value) / p.scale })} /> {p.label}</span>

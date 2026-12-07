@@ -7,6 +7,18 @@ with each release. Results are only comparable within one protocol version.
 ## [Unreleased]
 
 ### Added
+- **Checked against a real chip: Google TPU v1.** Blocky's systolic schedule, run with the TPU's array, clock, weight
+  memory and buffers on the paper's four fully connected workloads (Jouppi et al., ISCA 2017), against the throughput and
+  cycle shares measured on the chip: within +6 % to +15 % on MLP0, MLP1 and LSTM0, +123 % on LSTM1 (whose measured
+  throughput is also far below what the paper's own counters imply). Layer shapes aren't published: the spread over three
+  shapes is shown. The two CNNs aren't reproduced (their layers aren't given). Accelerator level, "vs. real chips"; CSV.
+- **Does a small tile predict a big one?** The systolic tile built for real at 2×2, 4×4 and 8×8 (without replacing the
+  chip's tile), and the error of the smallest one's prediction of the others' area, clock and energy; the full-chip
+  result says whether its tile was checked and how far past the largest measured size it extrapolates. CSV.
+- **ReRAM devices, measured.** The NeuRRAM chip's resistive RAM (Wan et al., Nature 2022, as fitted in IBM AIHWKit) beside
+  phase-change memory, in Chip Studio's circuit level and the hardware lab (preset "Analog ReRAM (NeuRRAM), 1 day"). It
+  was measured 1 s, 1 day and 2 days after programming only, and only those times are allowed; no read noise was
+  published, so the preset adds a constant 1 %.
 - **Memories measured at both processes.** 7 nm transistors in ngspice (ASAP7's BSIM-CMG models via OpenVAF,
   validated against the cell library within 9 % on average), ASAP7's 7 nm SRAM banks (layout area, liberty timing and
   energy) with Blocky's own 7 nm SRAM column as a cross-check, DRAM types with cited energies (DDR, LPDDR4, GDDR5,

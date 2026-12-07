@@ -36,6 +36,15 @@ T0 = 20.0                                   # s, AIHWKit t_0
 T_READ = 250e-9                             # s, AIHWKit t_read
 PCM_PROG = (0.26348, 1.9650, -1.1731)       # µS, polynomial in G/g_max fitted at g_max = 25 µS (AIHWKit prog_coeff)
 PCM_GMAX_REF = 25.0
+# ReRAM, from the NeuRRAM chip (Wan et al., Nature 608, 504-512 (2022)) as fitted by IBM AIHWKit's ReRamWan2022NoiseModel
+# (MIT licence): the spread of conductances around their targets, a 4th-order polynomial in G/g_max (µS at g_max = 40 µS),
+# measured 1 s, 1 day and 2 days after programming only. The deviation at each time is a fresh draw around the target.
+# No read-noise data was published (AIHWKit suggests about 1 % short-term read noise, set separately).
+WAN_COEFF = {1.0: (0.348, 16.030, -43.853, 45.393, -16.815),
+             86400.0: (0.701, 22.086, -50.773, 47.095, -16.458),
+             172800.0: (0.782, 20.274, -43.507, 37.062, -11.934)}
+WAN_GMAX_REF = 40.0
+MEASURED = ("pcm", "reram-wan2022")
 YEAR = 365.25 * 86400.0
 CURVE_TIMES = [1.0, 60.0, 3600.0, 86400.0, 7 * 86400.0, 30 * 86400.0, YEAR, 10 * YEAR]
 MAX_ELEMENTS = 30_000                       # resistors + sources in one array (one ngspice run per array and time point)
@@ -55,7 +64,7 @@ NOT_MODELED = [
     "transistors in the cells (1T1R selectors) and their on-resistance; cells are pure conductances",
     "device nonlinearity: each device is an ideal resistor at its read voltage",
     "the column readout is an ideal virtual ground (a perfect transimpedance amplifier)",
-    "temperature: PCM constants are for the conditions they were measured at",
+    "temperature: device constants are for the conditions they were measured at",
     "converter noise and nonlinearity beyond quantization",
     "capacitance and timing: this is a DC operating point",
 ]
@@ -73,10 +82,10 @@ SWEEP_KEYS = {
 def _noise(v, name: str, keys: tuple[str, ...]) -> dict | None:
     if v is None or v is False:
         return None
-    if not isinstance(v, dict) or v.get("model") not in ("pcm", "constant"):
-        raise ValueError(f"{name} must be off, {{'model': 'pcm'}} or {{'model': 'constant', ...}}")
-    if v["model"] == "pcm":
-        return {"model": "pcm"}
+    if not isinstance(v, dict) or v.get("model") not in (*MEASURED, "constant"):
+        raise ValueError(f"{name} must be off, {{'model': 'pcm'}}, {{'model': 'reram-wan2022'}} or {{'model': 'constant', ...}}")
+    if v["model"] in MEASURED:
+        return {"model": v["model"]}
     out = {"model": "constant"}
     for k in keys:
         x = float(v.get(k) or 0)
@@ -131,6 +140,10 @@ def check(body: dict) -> dict:
     s["prog_noise"] = _noise(s["prog_noise"], "prog_noise", ("sigma",))
     s["drift"] = _noise(s["drift"], "drift", ("nu", "nu_sd"))
     s["read_noise"] = _noise(s["read_noise"], "read_noise", ("sigma",))
+    if s["read_noise"] and s["read_noise"]["model"] == "reram-wan2022":
+        raise ValueError("No read noise was published for the NeuRRAM ReRAM: use a constant read noise (about 0.01) instead")
+    if s["drift"] and s["drift"]["model"] == "reram-wan2022" and s["t_seconds"] not in (0.0, *WAN_COEFF):
+        raise ValueError("The NeuRRAM ReRAM was measured 1 s, 1 day and 2 days after programming only: t_seconds must be 0, 1, 86400 or 172800")
     st = s["stuck"] or {}
     if not isinstance(st, dict):
         raise ValueError("stuck must be {'zero': fraction, 'max': fraction}")
@@ -162,8 +175,19 @@ def _unit(v, lo: float, name: str) -> float:
 
 # ---------- device physics (µS) ----------
 
+def _wan(s: dict, g_t: float, t: float) -> float:
+    r, c = g_t / s["g_max_us"], WAN_COEFF[t]
+    return max(0.0, sum(ci * r ** i for i, ci in enumerate(c))) * (s["g_max_us"] / WAN_GMAX_REF)
+
+
+def curve_times(s: dict) -> list[float]:
+    return list(WAN_COEFF) if s["drift"] and s["drift"]["model"] == "reram-wan2022" else CURVE_TIMES
+
+
 def sig_prog(s: dict, g_t: float) -> float:
     p = s["prog_noise"]
+    if p["model"] == "reram-wan2022":
+        return _wan(s, g_t, 1.0)
     if p["model"] == "pcm":
         r = g_t / s["g_max_us"]
         return (PCM_PROG[0] + PCM_PROG[1] * r + PCM_PROG[2] * r * r) * (s["g_max_us"] / PCM_GMAX_REF)
@@ -194,7 +218,7 @@ def seed_for(base: int, *parts) -> int:
 
 class Device:
     """One device: its target, what programming produced, and its own drift exponent (fixed for the chip's life)."""
-    __slots__ = ("g_t", "g_prog", "nu", "stuck")
+    __slots__ = ("g_t", "g_prog", "nu", "stuck", "seed")
 
     def __init__(self, s: dict, g_t: float, rng: random.Random):
         gm = s["g_max_us"]
@@ -212,13 +236,18 @@ class Device:
         if self.stuck is not None:
             g = self.stuck
         self.g_prog = g
-        self.nu = nu(s, g_t, rng.gauss(0, 1)) if s["drift"] else 0.0
+        wan = bool(s["drift"]) and s["drift"]["model"] == "reram-wan2022"
+        self.nu = nu(s, g_t, rng.gauss(0, 1)) if s["drift"] and not wan else 0.0
+        self.seed = rng.getrandbits(31) if wan else 0    # the device's own deviations at the measured times
 
     def at(self, s: dict, t: float, rng: random.Random) -> float:
         if self.stuck is not None:
             return self.stuck
         g = self.g_prog
-        if s["drift"] and t > 0:
+        if s["drift"] and s["drift"]["model"] == "reram-wan2022":
+            if t >= 1.0:     # a fresh spread around the target at each measured time (AIHWKit); the same for every read
+                g = max(0.0, self.g_t + _wan(s, self.g_t, t) * random.Random(seed_for(self.seed, t)).gauss(0, 1))
+        elif s["drift"] and t > 0:
             g *= ((t + T0) / T0) ** (-self.nu)
         if s["read_noise"]:
             g = max(0.0, g + abs(g) * sig_read(s, self.g_prog, t) * rng.gauss(0, 1))
@@ -397,14 +426,14 @@ def simulate(body: dict, spice: bool = True) -> dict:
     gm = s["g_max_us"]
     exact = [sum(V[i] * s["weights"][i][j] * gm for i in range(R)) for j in range(C)]   # µA (V * µS)
 
-    times = [s["t_seconds"]] + (CURVE_TIMES if s["curve"] else [])
+    times = [s["t_seconds"]] + (curve_times(s) if s["curve"] else [])
     engine, notes = None, []
     per_copy = ncols * R + R + ncols + (R * ncols * 2 if s["r_wire_ohm"] > 0 else 0)
     if per_copy > MAX_ELEMENTS:
         raise ValueError(f"This array is too large to simulate as a circuit ({per_copy:,} elements; the limit is {MAX_ELEMENTS:,}). Use fewer rows or columns.")
     if s["curve"] and s["trials"] * len(times) > MAX_RUNS:
         times = times[:1]
-        notes.append(f"Drift curve skipped: {s['trials']} trials x {len(CURVE_TIMES)} time points is more than {MAX_RUNS} circuit runs. Use fewer trials for the curve.")
+        notes.append(f"Drift curve skipped: {s['trials']} trials x {len(times) - 1} time points is more than {MAX_RUNS} circuit runs. Use fewer trials for the curve.")
 
     arrays = [program(s, k) for k in range(s["trials"])]
     reads = [[read(s, arrays[k], t, k, ti) for ti, t in enumerate(times)] for k in range(s["trials"])]
@@ -486,7 +515,7 @@ def simulate(body: dict, spice: bool = True) -> dict:
         "conductances": [[list(c) for c in row] for row in G0],
         "netlist": one + "\n" + control(1, R, ncols), "elements": elements,
         "engine": engine, "deterministic": not (s["prog_noise"] or s["read_noise"] or s["stuck"]["zero"] or s["stuck"]["max"]
-                                                 or (s["drift"] and (s["drift"]["model"] == "pcm" or s["drift"].get("nu_sd")))),
+                                                 or (s["drift"] and (s["drift"]["model"] in MEASURED or s["drift"].get("nu_sd")))),
         "notes": notes, "not_modeled": NOT_MODELED, "seconds": round(time.time() - t0, 3),
     }
 
@@ -564,4 +593,17 @@ def sweep_csv(r: dict) -> str:
 
 def status() -> dict:
     return {"ngspice": version(), "defaults": DEFAULT, "sweep_keys": [{"key": k, "label": v} for k, v in SWEEP_KEYS.items()],
-            "curve_times": CURVE_TIMES, "max_elements": MAX_ELEMENTS, "not_modeled": NOT_MODELED}
+            "curve_times": CURVE_TIMES, "max_elements": MAX_ELEMENTS, "not_modeled": NOT_MODELED, "devices": DEVICES}
+
+
+DEVICES = [
+    {"id": "pcm", "label": "Phase-change memory (PCM)", "g_max_us": 25.0, "times": None,
+     "source": "IBM AIHWKit PCMLikeNoiseModel (MIT licence), fitted to measurements of IBM phase-change memory devices "
+               "(Nandakumar et al., ICECS 2019)",
+     "covers": "programming noise, drift (a power law, its exponent per device), read noise (1/f, growing with time)"},
+    {"id": "reram-wan2022", "label": "Resistive RAM (ReRAM), NeuRRAM chip", "g_max_us": 40.0, "times": list(WAN_COEFF),
+     "source": "Wan et al., A compute-in-memory chip based on resistive random-access memory, Nature 608, 504-512 (2022); "
+               "fit from IBM AIHWKit ReRamWan2022NoiseModel (MIT licence)",
+     "covers": "the spread around the target 1 s, 1 day and 2 days after programming (no data in between or later); "
+               "no read noise was published (add a constant, about 0.01)"},
+]

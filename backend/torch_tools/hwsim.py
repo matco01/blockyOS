@@ -49,6 +49,12 @@ T0 = 20.0                                   # s: reference time after programmin
 T_READ = 250e-9                             # s: duration of one read (AIHWKit t_read)
 PCM_PROG = (0.26348, 1.9650, -1.1731)       # µS, polynomial in G/g_max (AIHWKit prog_coeff) ...
 PCM_GMAX_REF = 25.0                         # ... fitted at g_max = 25 µS
+# ReRAM (NeuRRAM, Wan et al., Nature 2022), AIHWKit ReRamWan2022NoiseModel: spread around the target, 4th-order polynomial
+# in G/g_max (µS at g_max = 40 µS), at 1 s, 1 day and 2 days after programming; a fresh draw around the target at each.
+WAN_COEFF = {1.0: (0.348, 16.030, -43.853, 45.393, -16.815),
+             86400.0: (0.701, 22.086, -50.773, 47.095, -16.458),
+             172800.0: (0.782, 20.274, -43.507, 37.062, -11.934)}
+WAN_GMAX_REF = 40.0
 FP4_E2M1 = (0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0)
 T975 = (12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228, 2.201, 2.179, 2.160, 2.145, 2.131,
         2.120, 2.110, 2.101, 2.093, 2.086, 2.080, 2.074, 2.069, 2.064, 2.060, 2.056, 2.052, 2.048, 2.045, 2.042)
@@ -199,7 +205,7 @@ class AnalogChip:
 
     @property
     def deterministic(self) -> bool:
-        random_drift = bool(self.drift) and self.t > 0 and (self.drift["model"] == "pcm" or float(self.drift.get("nu_sd") or 0) > 0)
+        random_drift = bool(self.drift) and self.t > 0 and (self.drift["model"] in ("pcm", "reram-wan2022") or float(self.drift.get("nu_sd") or 0) > 0)
         return not (self.prog or self.read or self.out_noise or self.col_noise or self.p0 or self.p1 or random_drift)
 
     @property
@@ -212,7 +218,13 @@ class AnalogChip:
 
     # -- device physics (conductances in µS) --
 
+    def wan(self, g_target: torch.Tensor, t: float) -> torch.Tensor:
+        r = g_target / self.g_max
+        return sum(c * r ** i for i, c in enumerate(WAN_COEFF[t])).clamp_min(0.0) * (self.g_max / WAN_GMAX_REF)
+
     def sig_prog(self, g_target: torch.Tensor) -> torch.Tensor:
+        if self.prog["model"] == "reram-wan2022":            # AIHWKit ReRamWan2022NoiseModel, the 1 s fit
+            return self.wan(g_target, 1.0)
         if self.prog["model"] == "pcm":                      # AIHWKit apply_programming_noise_to_conductance
             r = g_target / self.g_max
             return (PCM_PROG[0] + PCM_PROG[1] * r + PCM_PROG[2] * r * r) * (self.g_max / PCM_GMAX_REF)
@@ -248,7 +260,10 @@ class AnalogChip:
                 st0, st1 = u < self.p0, (u >= self.p0) & (u < self.p0 + self.p1)
                 g = torch.where(st0, torch.zeros_like(g), torch.where(st1, torch.full_like(g, gm), g))
             g_prog = g
-            if self.drift and self.t > 0:
+            if self.drift and self.drift["model"] == "reram-wan2022":
+                if self.t >= 1.0:                            # a fresh spread around the target at the measured time
+                    g = (g_t + self.wan(g_t, self.t) * _randn(g, gen)).clamp_min(0.0)   # stuck devices are reset below
+            elif self.drift and self.t > 0:
                 g = g * ((self.t + T0) / T0) ** (-self.nu(g_t, gen))
             if self.read:
                 g = (g + g.abs() * self.sig_read(g_prog) * _randn(g, gen)).clamp_min(0.0)

@@ -8,6 +8,9 @@ import { Term } from "./ui";
 import { Lesson, LessonCard, pct, pm, Section, Seg, sig, Slider, Tabs, Tile, TIMES, timeLabel } from "./studio";
 
 const PCM: Pick<CircuitSpec, "prog_noise" | "drift" | "read_noise"> = { prog_noise: { model: "pcm" }, drift: { model: "pcm" }, read_noise: { model: "pcm" } };
+const RERAM: Pick<CircuitSpec, "prog_noise" | "drift" | "read_noise"> = { prog_noise: { model: "reram-wan2022" }, drift: { model: "reram-wan2022" }, read_noise: null };
+// The NeuRRAM ReRAM was measured at these times only (0 = right after programming).
+const RERAM_TIMES = [0, 1, 86400, 172800].map((s) => ({ s, label: timeLabel(s), short: s === 1 ? "1 s" : s === 86400 ? "1 day" : s === 172800 ? "2 days" : "0" }));
 const IDEAL: Pick<CircuitSpec, "prog_noise" | "drift" | "read_noise"> = { prog_noise: null, drift: null, read_noise: null };
 const WIRES = [0, 0.5, 1, 2, 5, 10, 20, 50];
 const SIZES: { v: string; label: string; r: number; c: number }[] = [
@@ -46,7 +49,8 @@ function applyLesson(l: Lesson): CircuitSpec {
 }
 
 const deviceOf = (s: CircuitSpec) => (!s.prog_noise && !s.drift && !s.read_noise ? "ideal"
-  : s.prog_noise?.model === "pcm" && s.drift?.model === "pcm" && s.read_noise?.model === "pcm" ? "pcm" : "custom");
+  : s.prog_noise?.model === "pcm" && s.drift?.model === "pcm" && s.read_noise?.model === "pcm" ? "pcm"
+  : s.prog_noise?.model === "reram-wan2022" && s.drift?.model === "reram-wan2022" ? "reram" : "custom");
 
 type Tab = "outputs" | "time" | "data" | "netlist" | "sweep";
 
@@ -97,7 +101,9 @@ export default function CircuitLevel({ lesson, pro }: { lesson: Lesson | null; p
   const setWeight = (v: number) => setSpec((s) => ({ ...s, weights: s.weights.map((r, i) => (i === si ? r.map((w, j) => (j === sj ? v : w)) : r)) }));
   const setInput = (i: number, v: number) => setSpec((s) => ({ ...s, inputs: s.inputs.map((x, k) => (k === i ? v : x)) }));
   const device = deviceOf(spec);
-  const tIdx = Math.max(0, TIMES.findIndex((t) => t.s === spec.t_seconds));
+  const times = spec.drift?.model === "reram-wan2022" ? RERAM_TIMES : TIMES;
+  const tIdx = Math.max(0, times.findIndex((t) => t.s === spec.t_seconds));
+  const devInfo = status?.devices?.find((d) => d.id === (device === "reram" ? "reram-wan2022" : device));
   const sizeKey = SIZES.find((z) => z.r === spec.rows && z.c === spec.cols)?.v ?? "custom";
   const fresh = res && res.spec.rows === spec.rows && res.spec.cols === spec.cols ? res : null;
 
@@ -172,13 +178,17 @@ export default function CircuitLevel({ lesson, pro }: { lesson: Lesson | null; p
         )}
 
         <Section title="Memory devices">
-          <Seg label="Device" value={device} onChange={(v) => set(v === "ideal" ? IDEAL : v === "pcm" ? PCM : {})}
-            options={[{ v: "ideal", label: "Ideal" }, { v: "pcm", label: "Phase-change (measured)" }, ...(device === "custom" ? [{ v: "custom" as const, label: "Custom" }] : [])]} />
+          <Seg label="Device" value={device}
+            onChange={(v) => set(v === "ideal" ? IDEAL : v === "pcm" ? { ...PCM, g_max_us: 25, t_seconds: 3600 } : v === "reram" ? { ...RERAM, g_max_us: 40, t_seconds: 86400 } : {})}
+            options={[{ v: "ideal", label: "Ideal" }, { v: "pcm", label: "Phase-change (measured)", title: "IBM PCM devices" },
+              { v: "reram", label: "ReRAM (measured)", title: "The NeuRRAM chip's resistive RAM (Wan et al., Nature 2022)" },
+              ...(device === "custom" ? [{ v: "custom" as const, label: "Custom" }] : [])]} />
+          {devInfo && <div className="row-sub"><b>Covers:</b> {devInfo.covers}. <b>Source:</b> {devInfo.source}.</div>}
           {pro && <div className="cs-stack">
             <label className="cs-field"><span><Term k="conductance">Programming noise</Term></span>
-              <NoisePick value={spec.prog_noise as never} onChange={(v) => set({ prog_noise: v as CNoise })} params={[{ key: "sigma", label: "% of G_max", scale: 100, def: 0.02 }]} /></label>
+              <NoisePick reram value={spec.prog_noise as never} onChange={(v) => set({ prog_noise: v as CNoise })} params={[{ key: "sigma", label: "% of G_max", scale: 100, def: 0.02 }]} /></label>
             <label className="cs-field"><span><Term k="drift">Drift</Term></span>
-              <NoisePick value={spec.drift as never} onChange={(v) => set({ drift: v as CNoise })} params={[{ key: "nu", label: "ν", scale: 1, def: 0.05 }, { key: "nu_sd", label: "± ν", scale: 1, def: 0 }]} /></label>
+              <NoisePick reram value={spec.drift as never} onChange={(v) => set({ drift: v as CNoise, ...(v?.model === "reram-wan2022" ? { t_seconds: 86400 } : {}) })} params={[{ key: "nu", label: "ν", scale: 1, def: 0.05 }, { key: "nu_sd", label: "± ν", scale: 1, def: 0 }]} /></label>
             <label className="cs-field"><span>Read noise</span>
               <NoisePick value={spec.read_noise as never} onChange={(v) => set({ read_noise: v as CNoise })} params={[{ key: "sigma", label: "% of G", scale: 100, def: 0.01 }]} /></label>
             <div className="cs-row">
@@ -194,8 +204,8 @@ export default function CircuitLevel({ lesson, pro }: { lesson: Lesson | null; p
               </span></label>
             </div>
           </div>}
-          <Slider label="Time since programming" value={tIdx} min={0} max={TIMES.length - 1} display={timeLabel(spec.t_seconds)}
-            onChange={(i) => set({ t_seconds: TIMES[i].s })} hint={spec.drift ? undefined : "Drift is off, so time only changes read noise."} />
+          <Slider label="Time since programming" value={tIdx} min={0} max={times.length - 1} display={timeLabel(spec.t_seconds)}
+            onChange={(i) => set({ t_seconds: times[i].s })} hint={spec.drift ? undefined : "Drift is off, so time only changes read noise."} />
           <label className="cs-check"><input type="checkbox" checked={spec.drift_compensation} onChange={(e) => set({ drift_compensation: e.target.checked })} />
             <span><b>Drift fix</b> <em>rescale outputs by the conductance the array lost</em></span></label>
         </Section>

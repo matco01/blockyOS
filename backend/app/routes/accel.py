@@ -1,8 +1,8 @@
 """The AI accelerator ASIC: a systolic array designed from settings, run on real model layers cycle by cycle, a tile
 built for real, scaled to a full chip, and compared with a GPU-like vector core and an imprinted network."""
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Response
 
-from .. import accel
+from .. import accel, repro
 from .common import _bad
 
 router = APIRouter()
@@ -83,6 +83,30 @@ def accel_tile_build(body: dict):
         _bad(e)
 
 
+@router.post("/api/accel/scaling")
+def accel_scaling(body: dict):
+    """Checks the full-chip scaling in the background: the systolic tile built for real at several sizes (sides, 2 to 8;
+    default 2, 4, 8; dataflow, format, process) and how well the smallest predicts the others."""
+    try:
+        return {"id": accel.start("scaling", body)}
+    except ValueError as e:
+        _bad(e)
+
+
+@router.get("/api/accel/scaling")
+def accel_scaling_get(dataflow: str = "ws", format: str = "int8", process: str = "sky130"):
+    return accel.scaling_cached(dataflow, format, process)
+
+
+@router.get("/api/accel/scaling.csv")
+def accel_scaling_csv(dataflow: str = "ws", format: str = "int8", process: str = "sky130"):
+    r = accel.scaling_cached(dataflow, format, process)
+    if not r:
+        raise HTTPException(404, "The scaling check hasn't been run for this tile")
+    return Response(accel.scaling_csv(r), media_type="text/csv",
+                    headers={"Content-Disposition": f'attachment; filename="blocky-scaling-{dataflow}-{format}-{process}.csv"'})
+
+
 @router.post("/api/accel/scale")
 def accel_scale(body: dict):
     """A measured tile scaled to a full chip running a model: arch systolic (rows, cols, dataflow, sram_mb, buffer_kb),
@@ -111,3 +135,16 @@ def accel_job(jid: int):
         return accel.job(jid)
     except ValueError as e:
         raise HTTPException(404, str(e)) from None
+
+
+@router.get("/api/repro/tpu-v1")
+def repro_tpu_v1():
+    """Google TPU v1 (ISCA 2017) reproduced: Blocky's systolic schedule with the TPU's settings on its published
+    workloads, against the throughput and cycle shares measured on the chip."""
+    return repro.tpu_v1()
+
+
+@router.get("/api/repro/tpu-v1.csv")
+def repro_tpu_v1_csv():
+    return Response(repro.tpu_v1_csv(), media_type="text/csv",
+                    headers={"Content-Disposition": 'attachment; filename="blocky-repro-tpu-v1.csv"'})

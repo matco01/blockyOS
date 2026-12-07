@@ -17,6 +17,9 @@ from . import db, torchlab
 
 PCM_SOURCE = ("IBM AIHWKit PCMLikeNoiseModel (MIT licence): programming noise, drift and read noise fitted to measurements "
               "of IBM phase-change memory devices (Nandakumar et al., ICECS 2019)")
+RERAM_SOURCE = ("Wan et al., A compute-in-memory chip based on resistive random-access memory, Nature 608, 504-512 (2022) "
+                "(the NeuRRAM chip): conductance spread 1 s, 1 day and 2 days after programming, as fitted in IBM AIHWKit "
+                "ReRamWan2022NoiseModel (MIT licence)")
 MX_SOURCE = "OCP Microscaling Formats (MX) Specification v1.0 (2023)"
 FP8_SOURCE = "Micikevicius et al., FP8 Formats for Deep Learning (2022): E4M3"
 
@@ -31,6 +34,10 @@ ANALOG = {"kind": "analog", "tile_rows": 512, "weight_scaling": "column", "g_max
           "out_noise": 0.0, "column_gain": 0.0, "column_noise": 0.0}
 DIGITAL = {"kind": "digital", "weights": {"format": "int8", "group": 0}, "inputs": {"format": "int8"}}
 PCM = {"prog_noise": {"model": "pcm"}, "drift": {"model": "pcm"}, "read_noise": {"model": "pcm"}}
+# No read noise was published for this ReRAM; AIHWKit suggests about 1 % short-term read noise (a constant here).
+RERAM = {"prog_noise": {"model": "reram-wan2022"}, "drift": {"model": "reram-wan2022"}, "read_noise": {"model": "constant", "sigma": 0.01},
+         "g_max_us": 40.0}
+RERAM_TIMES = (0.0, 1.0, DAY, 2 * DAY)
 W_FORMATS = ("fp16", "int8", "int4", "fp8_e4m3", "mxfp4")
 X_FORMATS = ("fp16", "int8", "fp8_e4m3", "mxfp4")
 
@@ -58,6 +65,10 @@ PRESETS = [
      "about": "Phase-change memory with IBM's measured programming noise, drift and read noise; 8-bit converters, 512-row tiles, drift compensation."},
     {"id": "pcm-1y", "group": "analog", "label": "Analog PCM, 1 year after programming", "chip": {**ANALOG, **PCM, "t_seconds": YEAR},
      "sources": [PCM_SOURCE], "about": "The same chip a year later: drift has had time to act."},
+    {"id": "reram-1d", "group": "analog", "label": "Analog ReRAM (NeuRRAM), 1 day after programming", "chip": {**ANALOG, **RERAM, "t_seconds": DAY},
+     "sources": [RERAM_SOURCE],
+     "about": "Resistive RAM with the spread measured on the NeuRRAM chip, 1 day after programming (it was measured at 1 s, 1 day "
+              "and 2 days only), 1 % constant read noise (none was published); 8-bit converters, 512-row tiles."},
     {"id": "rram-4bit", "group": "analog", "label": "Analog RRAM-like, 16-level cells", "illustrative": True,
      "chip": {**ANALOG, "levels": 16, "prog_noise": {"model": "constant", "sigma": 0.02}, "stuck": {"zero": 0.005, "max": 0.002}},
      "about": "Resistive memory with 16 conductance levels per device, 2% programming noise and a few stuck devices. "
@@ -104,12 +115,12 @@ def _noise(v, what: str, params: dict) -> dict | None:
     """A noise model: off, the measured PCM model, or constant parameters (params: name -> (default, low, high))."""
     if v in (None, False, "", "off"):
         return None
-    if v == "pcm":
-        v = {"model": "pcm"}
-    if not isinstance(v, dict) or v.get("model") not in ("pcm", "constant"):
-        raise ValueError(f"{what}: off, 'pcm' (measured PCM devices) or {{'model': 'constant', ...}}")
-    if v["model"] == "pcm":
-        return {"model": "pcm"}
+    if v in ("pcm", "reram-wan2022"):
+        v = {"model": v}
+    if not isinstance(v, dict) or v.get("model") not in ("pcm", "reram-wan2022", "constant"):
+        raise ValueError(f"{what}: off, 'pcm' (measured PCM devices), 'reram-wan2022' (measured ReRAM) or {{'model': 'constant', ...}}")
+    if v["model"] in ("pcm", "reram-wan2022"):
+        return {"model": v["model"]}
     unknown = set(v) - {"model", *params}
     if unknown:
         raise ValueError(f"{what}: unknown setting {sorted(unknown)[0]}")
@@ -164,6 +175,10 @@ def resolve_chip(chip: dict) -> dict:
         "column_gain": _num(c["column_gain"] or 0, -0.5, 0.5, "Column gain error"),
         "column_noise": _num(c["column_noise"] or 0, 0, 0.5, "Column error spread"),
     }
+    if out["read_noise"] and out["read_noise"]["model"] == "reram-wan2022":
+        raise ValueError("Read noise: none was published for the NeuRRAM ReRAM; use a constant (about 0.01)")
+    if out["drift"] and out["drift"]["model"] == "reram-wan2022" and out["t_seconds"] not in RERAM_TIMES:
+        raise ValueError("The NeuRRAM ReRAM was measured 1 s, 1 day and 2 days after programming only: choose one of those times (or 0)")
     if out["weight_scaling"] not in ("column", "tile"):
         raise ValueError("Weight scaling must be 'column' (one scale per output and tile) or 'tile'")
     if out["tile_rows"] and out["tile_rows"] < 16:

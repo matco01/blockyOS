@@ -184,7 +184,7 @@ export type TorchStatus = { installed: boolean; converter: boolean; torch?: stri
 export type TorchJob = { id: number; created_at: number; kind: string; status: string; step: string | null; error: string | null;
   params: Record<string, string>; results: Record<string, unknown>; log_tail?: string[] };
 /** Chip Studio, circuit level (backend/app/circuitlab.py). Currents in µA, power in µW. */
-export type CNoise = { model: "pcm" } | { model: "constant"; sigma?: number; nu?: number; nu_sd?: number } | null;
+export type CNoise = { model: "pcm" | "reram-wan2022" } | { model: "constant"; sigma?: number; nu?: number; nu_sd?: number } | null;
 export type CircuitSpec = {
   rows: number; cols: number; cells: "pair" | "single"; g_max_us: number; v_read: number; levels: number;
   prog_noise: CNoise; drift: CNoise; read_noise: CNoise; stuck: { zero: number; max: number };
@@ -207,7 +207,8 @@ export type CircuitResult = {
 export type CircuitSweep = { key: string; label: string; spec: CircuitSpec;
   points: { value: number; summary: CircuitResult["summary"]; columns: CircuitResult["columns"] }[] };
 export type CircuitStatus = { ngspice: string | null; sweep_keys: { key: string; label: string }[]; curve_times: number[];
-  max_elements: number; not_modeled: string[] };
+  max_elements: number; not_modeled: string[];
+  devices?: { id: string; label: string; g_max_us: number; times: number[] | null; source: string; covers: string }[] };
 
 /** POSTs and saves the CSV the server returns. */
 export async function downloadPost(url: string, body: unknown, name: string) {
@@ -585,6 +586,9 @@ export const api = {
   accelVcore: (body: unknown) => json<{ id: number }>("/api/accel/vcore", send("POST", body)),
   accelTile: (body: unknown) => json<{ id: number }>("/api/accel/tile", send("POST", body)),
   accelScale: (body: unknown) => json<unknown>("/api/accel/scale", send("POST", body)),
+  accelScaling: (body: unknown) => json<{ id: number }>("/api/accel/scaling", send("POST", body)),
+  accelScalingGet: (query: string) => json<unknown>(`/api/accel/scaling?${query}`),
+  reproTpuV1: () => json<unknown>("/api/repro/tpu-v1"),
   accelCompare: (body: unknown) => json<{ id: number }>("/api/accel/compare", send("POST", body)),
   accelJob: (id: number) => json<unknown>(`/api/accel/jobs/${id}`),
   accelMemories: () => json<unknown>("/api/accel/memories"),

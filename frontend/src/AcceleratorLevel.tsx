@@ -6,7 +6,7 @@
  * designs compare side by side. Backend: backend/app/accel.py, memlib.py.
  */
 import { useContext, useEffect, useState } from "react";
-import { Check, Cpu, Loader2, Play, Plus, Trash2 } from "lucide-react";
+import { Check, Cpu, Download, Loader2, Play, Plus, Trash2 } from "lucide-react";
 import { api, ArchPresets } from "./api";
 import { si } from "./ArchLevel";
 import { LayoutCanvas, Layout } from "./LayoutLevel";
@@ -40,7 +40,14 @@ type Scale = {
   model: { name: string; weights: number; weight_bytes: number }; weights_resident: boolean; weights_where: string; tokens_per_s: number; energy_per_token_j: number; power_w: number;
   utilization: number; time_share: Record<string, number>; bottleneck: string; energy_j: Record<string, number>; area_mm2: Record<string, number>; memories: Record<string, Mem>;
   peak_macs_per_s: number; pj_per_mac_at_this_utilization: number; design: Record<string, unknown> & { name: string; compute: { macs_per_s: number; pj_per_mac: number } }; scope: string;
+  scaling_check?: ScalingSummary | null;
 };
+type ScalingSummary = { run: boolean; note?: string; sides?: number[]; worst_prediction_error?: Record<"area" | "fmax" | "energy_per_cycle", number | null>;
+  largest_measured_units?: number; extrapolation_factor?: number };
+type ScalingTile = { side: number; units: number; cell_area_um2: number; area_per_pe_um2: number; fmax_hz: number; pj_per_pe_cycle_active: Stat;
+  check: { results_checked: number; mismatches: number }; prediction_error: Record<"area" | "fmax" | "energy_per_cycle", number | null> };
+type Scaling = { dataflow: string; format: string; process: string; sides: number[]; tiles: ScalingTile[];
+  trend: Record<"area_per_pe" | "energy_per_pe_cycle" | "period", number | null>; method: string; limits: string };
 type DesignRow = { design: string; arch: string; units: number | null; energy_per_inference_j: Stat; energy_breakdown_j?: Record<string, number>; inferences_per_s: number;
   utilization: number | null; accuracy: number; checked: { results_checked: number; mismatches: number } | null; area_mm2: Record<string, number> };
 type Compare = { format: string; workload: string; scope: string; designs: DesignRow[]; welch_energy: { a: string; b: string; diff?: number; ci95?: number | null; clear?: boolean | null }[] };
@@ -95,7 +102,7 @@ function MemTable({ mems }: { mems: Record<string, Mem> }) {
   );
 }
 
-type Tab = "design" | "tile" | "chip" | "compare" | "memories";
+type Tab = "design" | "tile" | "chip" | "compare" | "memories" | "real";
 
 export default function AcceleratorLevel({ onApply, target }: { onApply?: (x: Record<string, number>) => void; target?: string }) {
   const [tab, setTab] = useState<Tab>("design");
@@ -112,13 +119,14 @@ export default function AcceleratorLevel({ onApply, target }: { onApply?: (x: Re
             trained model. Blocky writes the <b>Verilog</b>, runs the model through it cycle by cycle (every result checked), builds one tile for real on SkyWater
             130 nm, scales it to a <b>full chip running a large model</b>, and compares any designs side by side.</p>
         </div>
-        <Seg value={tab} onChange={setTab} options={[["design", "1 · Design and run"], ["tile", "2 · Build a tile"], ["chip", "3 · Full chip"], ["compare", "4 · Compare designs"], ["memories", "Memories"]]} />
+        <Seg value={tab} onChange={setTab} options={[["design", "1 · Design and run"], ["tile", "2 · Build a tile"], ["chip", "3 · Full chip"], ["compare", "4 · Compare designs"], ["memories", "Memories"], ["real", "vs. real chips"]]} />
       </section>
       <div hidden={tab !== "design"}><DesignTab /></div>
       <div hidden={tab !== "tile"}><TileTab tiles={tiles} onBuilt={loadTiles} /></div>
       <div hidden={tab !== "chip"}><ChipTab tiles={tiles} onApply={onApply} /></div>
       <div hidden={tab !== "compare"}><CompareTab /></div>
       <div hidden={tab !== "memories"}><MemoriesTab /></div>
+      <div hidden={tab !== "real"}>{tab === "real" && <RealChipsTab />}</div>
     </div>
   );
 }
@@ -325,6 +333,7 @@ function TileTab({ tiles, onBuilt }: { tiles: TileSummary[]; onBuilt: () => void
               <tr key={x.key} className="ac-row" onClick={() => open(x.key)} title="Show this tile">
                 <td>{tileName(x)}</td><td>{si(x.fmax_hz, "Hz")}</td><td>{x.area_per_pe_um2.toFixed(0)} µm²</td><td>{stat(x.pj_per_mac && pj(x.pj_per_mac), "J")}</td></tr>))}</tbody></table>
         </>}
+        {cfg.kind === "systolic" && <ScalingCheck process={cfg.process} dataflow={cfg.dataflow} format={cfg.format} />}
       </section>
       <section className="cs-chip si-results">
         {!t && <p className="row-sub">Build a tile, or pick one you built.</p>}
@@ -349,6 +358,46 @@ function TileTab({ tiles, onBuilt }: { tiles: TileSummary[]; onBuilt: () => void
         </>}
       </section>
     </div>
+  );
+}
+
+function ScalingCheck({ process, dataflow, format }: { process: string; dataflow: string; format: string }) {
+  const [job, setJob] = useJob<Scaling>(api.accelJob);
+  const [r, setR] = useState<Scaling | null>(null);
+  const [err, setErr] = useState("");
+  const q = `dataflow=${dataflow}&format=${format}&process=${process}`;
+  useEffect(() => { setR(null); api.accelScalingGet(q).then((x) => setR(x as Scaling | null)).catch(() => {}); }, [q]);
+  useEffect(() => { if (job?.status === "done" && job.result) setR(job.result); }, [job]);
+  const start = async () => {
+    setErr("");
+    try { const { id } = await api.accelScaling({ process, dataflow, format }); setJob({ id, status: "running", step: "starting", result: null, error: null }); }
+    catch (e) { setErr((e as Error).message); }
+  };
+  const e = (x: number | null) => (x == null ? "–" : `${x > 0 ? "+" : ""}${(x * 100).toFixed(1)}%`);
+  return (
+    <>
+      <h3 className="arch-h">Does a small tile predict a big one?</h3>
+      <p className="row-sub">The full chip is a measured tile repeated, with its area, energy and clock per unit taken as fixed. This builds the {dataflow === "os" ? "output" : "weight"}-stationary {format} tile
+        for real at 2×2, 4×4 and 8×8 and shows how far the smallest one's prediction is from each measurement. Your built tiles stay as they are. Tens of minutes.</p>
+      <div className="flow-toolbar">
+        <button className="btn ghost" onClick={start} disabled={job?.status === "running"}>{job?.status === "running" ? <Loader2 className="spin" /> : <Play />} Check the scaling</button>
+        {job?.status === "running" && <span className="row-sub" role="status">{job.step}…</span>}
+        {r && <a className="btn ghost" href={`/api/accel/scaling.csv?${q}`}><Download /> CSV</a>}
+      </div>
+      {(err || job?.error) && <p className="error" role="alert">{err || job?.error}</p>}
+      {r && <>
+        <div className="ac-scroll"><table className="arch-table">
+          <thead><tr><th>Tile</th><th>Area per unit</th><th>Clock</th><th>Energy per unit and cycle</th><th>Checked</th><th>Smallest tile's prediction off by: area · clock · energy</th></tr></thead>
+          <tbody>{r.tiles.map((t) => (
+            <tr key={t.side}><td>{t.side}×{t.side} ({t.units} units)</td><td>{t.area_per_pe_um2.toFixed(0)} µm²</td><td>{si(t.fmax_hz, "Hz")}</td>
+              <td>{stat(pj(t.pj_per_pe_cycle_active), "J")}</td><td>{t.check.mismatches ? `${t.check.mismatches} differ` : t.check.results_checked}</td>
+              <td>{e(t.prediction_error.area)} · {e(t.prediction_error.fmax)} · {e(t.prediction_error.energy_per_cycle)}</td></tr>))}</tbody>
+        </table></div>
+        <p className="row-sub">Per-unit cost against units, slope on log–log axes (0 = scales linearly): area {r.trend.area_per_pe?.toFixed(3) ?? "–"} ·
+          energy {r.trend.energy_per_pe_cycle?.toFixed(3) ?? "–"} · clock period {r.trend.period?.toFixed(3) ?? "–"}.</p>
+        <p className="row-sub">{r.method} {r.limits}</p>
+      </>}
+    </>
   );
 }
 
@@ -424,6 +473,9 @@ function ChipTab({ tiles, onApply }: { tiles: TileSummary[]; onApply?: (x: Recor
             <dt>Energy per token</dt><dd>{Object.entries(res.energy_j).map(([k, v]) => `${k} ${si(v, "J")}`).join(" · ")}</dd>
             <dt>Area</dt><dd>{Object.entries(res.area_mm2).filter(([k]) => k !== "total").map(([k, v]) => `${k} ${v.toFixed(2)} mm²`).join(" · ")}</dd>
             <dt>Peak · energy per multiply-add here</dt><dd>{si(res.peak_macs_per_s, "MAC/s")} · {si(res.pj_per_mac_at_this_utilization * 1e-12, "J")}</dd>
+            {res.scaling_check && <><dt>Scaling from the tile</dt><dd>{res.scaling_check.run
+              ? `Checked at ${res.scaling_check.sides?.map((x) => `${x}×${x}`).join(", ")}: the smallest tile predicted the others within ${pct(res.scaling_check.worst_prediction_error?.area)} (area), ${pct(res.scaling_check.worst_prediction_error?.fmax)} (clock), ${pct(res.scaling_check.worst_prediction_error?.energy_per_cycle)} (energy). This chip has ${Math.round(res.scaling_check.extrapolation_factor ?? 0).toLocaleString()}× more units than the largest tile measured.`
+              : res.scaling_check.note}</dd></>}
           </dl>
           <MemTable mems={res.memories} />
           <p className="row-sub">{res.scope}</p>
@@ -517,6 +569,49 @@ function CompareTab() {
 }
 
 // ---------- Memories ----------
+
+type ReproApp = { app: string; weights: number; fc_layers: number; batch: number; roofline_tops: number; error: number; error_range: [number, number];
+  tops_from_counters: number; error_vs_counters: number;
+  measured: { tops: number; useful_macs: number; array_active: number; weight_stall: number; weight_shift: number; non_matrix: number };
+  predicted: { tops: number; tops_min: number; tops_max: number; array_active: number; weight_stall: number; useful_macs: number } };
+type Repro = { chip: { name: string; rows: number; cols: number; clock_hz: number; peak_tops: number; weight_memory_gbps: number; process_nm: number };
+  source: string; apps: ReproApp[]; not_reproduced: Record<string, string>; mean_abs_error: number; max_abs_error: number;
+  mean_abs_error_vs_counters: number; max_abs_error_vs_counters: number; method: string; not_modeled: string };
+
+function RealChipsTab() {
+  const [r, setR] = useState<Repro | null>(null);
+  const [err, setErr] = useState("");
+  useEffect(() => { api.reproTpuV1().then((x) => setR(x as Repro)).catch((e) => setErr((e as Error).message)); }, []);
+  const e = (x: number) => `${x > 0 ? "+" : ""}${(x * 100).toFixed(1)}%`;
+  if (err) return <section className="cs-chip"><p className="error" role="alert">{err}</p></section>;
+  if (!r) return <section className="cs-chip"><Loader2 className="spin" /></section>;
+  return (
+    <section className="cs-chip">
+      <h3 className="arch-h">{r.chip.name}: Blocky's model against the measured chip</h3>
+      <p className="row-sub">A weight-stationary {r.chip.rows}×{r.chip.cols} systolic array (Blocky's own architecture) at {si(r.chip.clock_hz, "Hz")}, {r.chip.peak_tops} TOPS peak,
+        {" "}{r.chip.weight_memory_gbps} GB/s weight memory, {r.chip.process_nm} nm. Blocky's schedule runs with these settings on the paper's workloads; the paper's
+        measurements are on the right. Energy isn't compared (different process).</p>
+      <div className="flow-toolbar"><a className="btn ghost" href="/api/repro/tpu-v1.csv"><Download /> CSV</a></div>
+      <div className="ac-scroll"><table className="arch-table">
+        <thead><tr><th>Workload</th><th>Blocky (range over layer shapes)</th><th>Measured on the TPU</th><th>Error</th><th>From the TPU's counters · error</th><th>Roofline</th>
+          <th>Weight stall: Blocky · TPU</th><th>Array active: Blocky · TPU</th></tr></thead>
+        <tbody>{r.apps.map((a) => (
+          <tr key={a.app}><td>{a.app} <span className="muted">({si(a.weights, "")} weights, {a.fc_layers} layers, batch {a.batch})</span></td>
+            <td>{a.predicted.tops.toFixed(2)} TOPS ({a.predicted.tops_min.toFixed(2)}–{a.predicted.tops_max.toFixed(2)})</td>
+            <td>{a.measured.tops} TOPS</td><td>{e(a.error)} ({e(a.error_range[0])} to {e(a.error_range[1])})</td>
+            <td>{a.tops_from_counters.toFixed(1)} TOPS · {e(a.error_vs_counters)}</td><td>{a.roofline_tops.toFixed(2)} TOPS</td>
+            <td>{pct(a.predicted.weight_stall)} · {pct(a.measured.weight_stall)}</td><td>{pct(a.predicted.array_active)} · {pct(a.measured.array_active)}</td></tr>))}</tbody>
+      </table></div>
+      <dl className="arch-dl ac-dl">
+        <dt>Error, mean · largest</dt><dd>against measured throughput {pct(r.mean_abs_error)} · {pct(r.max_abs_error)}; against the counters {pct(r.mean_abs_error_vs_counters)} · {pct(r.max_abs_error_vs_counters)}</dd>
+        <dt>Not reproduced</dt><dd>{Object.entries(r.not_reproduced).map(([k, v]) => `${k}: ${v}`).join("; ")}</dd>
+        <dt>Method</dt><dd>{r.method}</dd>
+        <dt>Not modeled</dt><dd>{r.not_modeled}</dd>
+        <dt>Source</dt><dd>{r.source}</dd>
+      </dl>
+    </section>
+  );
+}
 
 function MemoriesTab() {
   const [cat, setCat] = useState<Catalog | null>(null), [err, setErr] = useState("");

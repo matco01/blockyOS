@@ -36,6 +36,12 @@ def test_every_preset_is_a_valid_complete_chip():
     assert pcm["prog_noise"] == pcm["drift"] == pcm["read_noise"] == {"model": "pcm"} and pcm["t_seconds"] == 3600
     assert all(p.get("sources") for p in hwlab.PRESETS if p["id"].startswith(("pcm", "fp8", "mxfp4")))
     assert next(p for p in hwlab.PRESETS if p["id"] == "rram-4bit")["illustrative"]
+    reram = hwlab.resolve_chip(next(p for p in hwlab.PRESETS if p["id"] == "reram-1d")["chip"])
+    assert reram["drift"] == {"model": "reram-wan2022"} and reram["g_max_us"] == 40.0
+    with pytest.raises(ValueError, match="1 s, 1 day and 2 days"):
+        hwlab.resolve_chip({**reram, "t_seconds": 3600.0})
+    with pytest.raises(ValueError, match="none was published"):
+        hwlab.resolve_chip({**reram, "read_noise": "reram-wan2022"})
 
 
 @pytest.mark.parametrize("chip,msg", [
