@@ -210,6 +210,12 @@ with each release. Results are only comparable within one protocol version.
   from the device itself.
 
 ### Fixed
+- **Whole sky130 SRAM macros simulate in minutes, not hours.** SkyWater's models give every transistor its own copy
+  of up to 180 model cards, and ngspice's setup grew with the square of the transistor count: over 25 minutes before
+  the 1 KB macro's first time step, and a full measurement estimated at 7-8 hours. Each card is now evaluated once per
+  transistor size (`spiceflat`): setup takes 22 s and the whole measurement 13.4 minutes, the word read back is
+  right in all 32 bits. The circuit is the same (identical waveforms on the kit's devices, up to solver noise that
+  shrinks with the tolerance).
 - **Synthesis and 7 nm transistors on a fresh Ubuntu 24.04.** Ubuntu's Yosys (0.33) lacks options the synthesis
   script uses, and its ngspice (42) has no OSDI, which the 7 nm BSIM-CMG models need. The installer now adds Yosys from
   conda-eda beside OpenROAD (`<prefix>/eda`) and builds ngspice 47 with OSDI into `<prefix>/ngspice`; Blocky prefers

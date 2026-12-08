@@ -3,8 +3,9 @@
 OpenRAM's liberty gives one energy for a read, a write and a deselected cycle alike (an estimate). Here the macro's own
 netlist (the kit's spice/, every transistor, SkyWater's SRAM bitcell devices) runs a few clock cycles with SkyWater's
 typical-corner models: deselected, a write of a known word, two reads of it. Supply energy is integrated per cycle;
-the word read back is checked against the word written, so a wrong simulation can't pass for a measurement. Slow (hours
-for the 1 KB macro on one core) and cached.
+the word read back is checked against the word written, so a wrong simulation can't pass for a measurement. The
+kit's per-transistor model cards are evaluated once per size (`spiceflat`), or ngspice would spend half an hour setting
+the macro up; the run itself is still long and its result cached.
 """
 from __future__ import annotations
 
@@ -14,7 +15,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from . import config, memlib, silicon
+from . import config, memlib, silicon, spiceflat
 
 VDD = 1.8
 PERIOD_NS = 10.0          # a slow clock: the measurement is energy per access, not the fastest cycle
@@ -41,10 +42,8 @@ def _bits_wave(values: list[int], edge: float = 0.1) -> str:
     return _pwl(pts)
 
 
-def characterize(macro: str = "sky130_sram_1kbyte_1rw1r_32x256_8", timeout: int = 8 * 3600) -> dict:
-    f = config.DATA_DIR / "accel" / f"measured-{macro}.json"
-    if f.is_file():
-        return json.loads(f.read_text())
+def netlist(macro: str) -> tuple[str, dict]:
+    """The measurement circuit: the macro's own netlist, four clock cycles and the measurements."""
     m = memlib.macros().get(macro)
     if not m:
         raise ValueError(f"No macro {macro}")
@@ -58,7 +57,10 @@ def characterize(macro: str = "sky130_sram_1kbyte_1rw1r_32x256_8", timeout: int 
     csb = [1, 0, 0, 0]
     web = [1, 0, 1, 1]
     addr = 5
-    lines = [f"* {macro}, measured", f".lib {lib} tt", f".include {src}", ".options klu", ".option temp=27",
+    # The macro with its transistors' model cards evaluated once per size (spiceflat): the same circuit, set up in
+    # seconds instead of half an hour.
+    flat, _ = spiceflat.hoist(netlist, lib)
+    lines = [f"* {macro}, measured", f".lib {lib} tt", flat, ".options klu", ".option temp=27",
              f"Vdd vdd 0 {VDD}", "Vss vss 0 0",
              f"Vclk clk 0 PULSE(0 {VDD} {PERIOD_NS / 2}n 0.1n 0.1n {PERIOD_NS / 2 - 0.1}n {PERIOD_NS}n)",
              f"Vcsb csb 0 {_bits_wave(csb)}", f"Vweb web 0 {_bits_wave(web)}", "Vcsb1 csb1 0 {VDD}".replace("{VDD}", str(VDD))]
@@ -100,8 +102,17 @@ def characterize(macro: str = "sky130_sram_1kbyte_1rw1r_32x256_8", timeout: int 
     for b in range(width):
         meas.append(f"meas tran d{b} find v(dout0_{b}_) at={t_read:g}n")
     lines += [f".tran 0.02n {cyc * PERIOD_NS + PERIOD_NS / 2:g}n", ".control", "run", *meas, ".endc", ".end"]
+    return "\n".join(lines), m
+
+
+def characterize(macro: str = "sky130_sram_1kbyte_1rw1r_32x256_8", timeout: int = 8 * 3600) -> dict:
+    f = config.DATA_DIR / "accel" / f"measured-{macro}.json"
+    if f.is_file():
+        return json.loads(f.read_text())
+    text, m = netlist(macro)
+    width, cyc = m["width_bits"], 4
     with tempfile.TemporaryDirectory(prefix="blocky-sramchar-") as d:
-        Path(d, "c.cir").write_text("\n".join(lines))
+        Path(d, "c.cir").write_text(text)
         p = subprocess.run([config.tool("ngspice") or "ngspice", "-b", "c.cir"], cwd=d, capture_output=True, text=True, timeout=timeout)
     vals = {mm.group(1): float(mm.group(2)) for mm in re.finditer(r"^(\w+)\s*=\s*([-\d.eE+]+)", p.stdout, re.M)}
     if "q2" not in vals:
