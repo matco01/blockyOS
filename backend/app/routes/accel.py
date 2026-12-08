@@ -2,7 +2,7 @@
 built for real, scaled to a full chip, and compared with a GPU-like vector core and an imprinted network."""
 from fastapi import APIRouter, HTTPException, Response
 
-from .. import accel, chipmodel, repro, siliconcheck
+from .. import accel, chipmodel, gpucheck, repro, siliconcheck
 from .common import _bad
 
 router = APIRouter()
@@ -193,6 +193,31 @@ def repro_sky130_retention_csv():
         raise HTTPException(404, "Not measured yet")
     return Response(siliconcheck.retention_csv(), media_type="text/csv",
                     headers={"Content-Disposition": 'attachment; filename="blocky-sky130-retention.csv"'})
+
+
+@router.get("/api/repro/gpu")
+def repro_gpu():
+    """This computer's GPU measured gently (bandwidth, matrix multiplies across arithmetic intensities) against its
+    datasheet roofline: the last result for the GPU installed, and whether a measurement is running."""
+    return gpucheck.report()
+
+
+@router.post("/api/repro/gpu/run")
+def repro_gpu_run():
+    """Measures the GPU in short bursts (about a fifth of the time busy, under a minute, stopping well below the GPU
+    safety guard's temperature limit, leaving VRAM free). Refused while GPU work is paused or the GPU is warm."""
+    try:
+        return {"started": gpucheck.start()}
+    except ValueError as e:
+        _bad(e)
+
+
+@router.get("/api/repro/gpu.csv")
+def repro_gpu_csv():
+    if not gpucheck.result():
+        raise HTTPException(404, "Not measured yet")
+    return Response(gpucheck.csv_text(), media_type="text/csv",
+                    headers={"Content-Disposition": 'attachment; filename="blocky-gpu-roofline.csv"'})
 
 
 @router.get("/api/chip/catalog")

@@ -7,6 +7,15 @@ with each release. Results are only comparable within one protocol version.
 ## [Unreleased]
 
 ### Added
+- **This computer's GPU against its datasheet** ("vs. real chips", `/api/repro/gpu`, CSV). The roofline Blocky's
+  architecture models use, checked on a real chip: memory bandwidth and FP16/FP32 matrix multiplies from
+  matrix-vector to square, against the datasheet's ceiling and the measured one, drawn as a roofline. Gentle by design:
+  short bursts with long pauses (the GPU busy about a fifth of the time), under a minute, stopping 15 °C under the GPU
+  safety limit (70 °C at most) and keeping 1 GB of VRAM free; it won't start while GPU work is paused or the GPU is warm.
+  On an RTX 2080 SUPER: 421 GB/s (85 % of the datasheet), 35.2 FP16 TFLOPS (79 %), no point above the datasheet
+  roofline, memory-bound multiplies at 78-92 % of the measured roofline, small square ones as low as 34 %; the GPU
+  went from 36 to 39 °C.
+- The accelerator level remembers which tab was open.
 - **The sky130 process checked against real silicon** ("vs. real chips" tab, `/api/repro/sky130`, CSV). Transistors:
   the kit's models in Blocky's ngspice against the limits SkyWater tests every production lot to (e-test). Drive
   current is inside the wafer limits for all 6 devices, the SRAM bitcell's own transistors included (3.5 to 7.7 % above

@@ -412,3 +412,13 @@ span.arch-ok::before, span.arch-bad::before { content: none; }
 .sc-nom { stroke: var(--text-2); stroke-width: 1.5; }
 .sc-in { fill: var(--accent); stroke: var(--surface); stroke-width: 1.5; }
 .sc-out { fill: var(--surface); stroke: var(--danger); stroke-width: 2; }
+.sc-roof svg { width: 100%; height: auto; display: block; }
+.sc-grid { stroke: var(--hairline); stroke-width: 1; }
+.sc-tick { fill: var(--text-3); font-size: 11px; }
+.sc-roofline { fill: none; stroke-width: 2; }
+.sc-roofline.cd-s1 { stroke: var(--cd1); } .sc-roofline.cd-s2 { stroke: var(--cd2); }
+.sc-specroof { fill: none; stroke: var(--text-2); stroke-width: 2; stroke-dasharray: 6 4; }
+.sc-pt { stroke: var(--surface); stroke-width: 2; }
+.sc-pt.cd-s1 { fill: var(--cd1); } .sc-pt.cd-s2 { fill: var(--cd2); }
+.sc-speckey { background: repeating-linear-gradient(90deg, var(--text-2) 0 6px, transparent 6px 10px) !important; width: 22px !important; height: 2px !important; vertical-align: middle; }
+.sc-nowrap { white-space: nowrap; }

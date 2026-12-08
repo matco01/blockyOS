@@ -7,9 +7,10 @@
  */
 import { useContext, useEffect, useState } from "react";
 import { Check, Cpu, Download, Loader2, Play, Plus, Trash2 } from "lucide-react";
+import { useSetting } from "./settings";
 import { api, ArchPresets } from "./api";
 import { EyerissRepro, OwnChipTab } from "./ChipDesigner";
-import { Sky130Check } from "./SiliconCheck";
+import { GpuCheck, Sky130Check } from "./SiliconCheck";
 import { si } from "./ArchLevel";
 import { LayoutCanvas, Layout } from "./LayoutLevel";
 import { ProcessSelect, PROCESS_NOTE } from "./processpick";
@@ -107,7 +108,7 @@ function MemTable({ mems }: { mems: Record<string, Mem> }) {
 type Tab = "design" | "tile" | "chip" | "compare" | "own" | "memories" | "real";
 
 export default function AcceleratorLevel({ onApply, target }: { onApply?: (x: Record<string, number>) => void; target?: string }) {
-  const [tab, setTab] = useState<Tab>("design");
+  const [tab, setTab] = useSetting<Tab>("accel.tab", "design");
   const [tiles, setTiles] = useState<TileSummary[]>([]);
   const loadTiles = () => api.accelTiles().then((t) => setTiles(t as TileSummary[])).catch(() => {});
   useEffect(() => { loadTiles(); }, []);
@@ -614,6 +615,7 @@ function RealChipsTab() {
       </dl>
       <EyerissRepro />
       <Sky130Check />
+      <GpuCheck />
     </section>
   );
 }

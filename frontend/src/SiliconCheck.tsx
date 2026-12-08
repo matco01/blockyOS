@@ -110,3 +110,110 @@ export function Sky130Check() {
     </section>
   );
 }
+
+type GPoint = { kind: string; dtype: string; m: number; k: number; n: number; intensity: number; tflops: number; tflops_range: [number, number];
+  bound: string; roofline_measured_tflops: number | null; of_roofline_measured: number | null; roofline_spec_tflops: number | null;
+  of_roofline_spec: number | null; s: { median: number; min: number; max: number; n: number } };
+type GResult = { gpu: string; points: GPoint[]; bandwidth: Record<string, number>; measured: { gbps: number; tflops: Record<string, number> };
+  spec: { tflops: number | null; kind: string | null; dtype: string | null; gbps: number | null; source: string };
+  of_spec: { gbps: number | null; tflops: number | null }; above_spec_roofline: number;
+  of_roofline_measured: { memory_bound: [number, number] | null; compute_bound: [number, number] | null };
+  run: { stopped: string | null; wall_s: number; busy_s: number; temps_c: { max: number | null }; start: { temp_c: number | null }; duty: number };
+  method: string };
+type GReport = { result: GResult | null; running: boolean; error: string | null; unavailable: string | null };
+
+const DT: [string, string, string][] = [["float16", "FP16", "cd-s1"], ["float32", "FP32", "cd-s2"]];
+
+/** Roofline, log-log: measured points per precision, each precision's measured roofline (solid) and the datasheet's (dashed). */
+function Roofline({ r }: { r: GResult }) {
+  const W = 640, H = 300, L = 52, B = 34, T = 10, R = 12;
+  const lx = (v: number) => L + ((Math.log10(v) + 0.5) / 4) * (W - L - R);            // 10^-0.5 .. 10^3.5 FLOP/byte
+  const ly = (v: number) => H - B - ((Math.log10(v) + 1) / 3) * (H - B - T);           // 0.1 .. 100 TFLOPS
+  const roof = (peak: number, gbps: number) => {
+    const xs = [10 ** -0.5, (peak * 1e3) / gbps, 10 ** 3.5];
+    return xs.map((x) => `${lx(x)},${ly(Math.min(peak, (gbps * x) / 1e3))}`).join(" ");
+  };
+  const pct = (x: number | null) => (x == null ? "–" : `${(x * 100).toFixed(0)}%`);
+  return (
+    <figure className="cd-bd sc-roof">
+      <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`Roofline of ${r.gpu}: measured matrix multiplies against the measured and datasheet ceilings`}>
+        {[-1, 0, 1, 2].map((e) => <g key={`y${e}`}><line className="sc-grid" x1={L} x2={W - R} y1={ly(10 ** e)} y2={ly(10 ** e)} />
+          <text className="sc-tick" x={L - 6} y={ly(10 ** e) + 4} textAnchor="end">{10 ** e}</text></g>)}
+        {[0, 1, 2, 3].map((e) => <g key={`x${e}`}><line className="sc-grid" y1={T} y2={H - B} x1={lx(10 ** e)} x2={lx(10 ** e)} />
+          <text className="sc-tick" x={lx(10 ** e)} y={H - B + 16} textAnchor="middle">{10 ** e}</text></g>)}
+        <text className="sc-tick" x={(L + W - R) / 2} y={H - 4} textAnchor="middle">arithmetic intensity (FLOP per byte moved)</text>
+        <text className="sc-tick" transform={`translate(12 ${(T + H - B) / 2}) rotate(-90)`} textAnchor="middle">TFLOPS</text>
+        {r.spec.tflops && r.spec.gbps && <polyline className="sc-specroof" points={roof(r.spec.tflops, r.spec.gbps)}><title>{`Datasheet roofline (${r.spec.kind}): ${r.spec.tflops} TFLOPS, ${r.spec.gbps} GB/s`}</title></polyline>}
+        {DT.map(([d, , c]) => r.measured.tflops[d] != null && <polyline key={d} className={`sc-roofline ${c}`} points={roof(r.measured.tflops[d], r.measured.gbps)} />)}
+        {r.points.map((p, i) => {
+          const c = DT.find(([d]) => d === p.dtype)?.[2] ?? "cd-s3";
+          return <circle key={i} className={`sc-pt ${c}`} cx={lx(p.intensity)} cy={ly(p.tflops)} r={5}>
+            <title>{`${p.dtype} ${p.m}×${p.k}·${p.k}×${p.n}: ${p.tflops.toFixed(2)} TFLOPS (${p.tflops_range[0].toFixed(2)}–${p.tflops_range[1].toFixed(2)}), intensity ${p.intensity.toFixed(1)}; ${pct(p.of_roofline_measured)} of the measured roofline, ${pct(p.of_roofline_spec)} of the datasheet's`}</title></circle>;
+        })}
+      </svg>
+      <figcaption className="cd-legend">
+        {DT.map(([d, lab, c]) => <span key={d}><i className={`cd-key ${c}`} />{lab} matrix multiplies, and their measured roofline (solid)</span>)}
+        {r.spec.tflops && <span><i className="cd-key sc-speckey" />datasheet roofline, {r.spec.kind} (dashed)</span>}
+      </figcaption>
+    </figure>
+  );
+}
+
+export function GpuCheck() {
+  const [r, setR] = useState<GReport | null>(null), [err, setErr] = useState("");
+  const load = useCallback(() => api.reproGpu().then((x) => setR(x as GReport)).catch((e) => setErr((e as Error).message)), []);
+  useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    if (!r?.running) return;
+    const t = setInterval(load, 3000);
+    return () => clearInterval(t);
+  }, [r?.running, load]);
+  const run = async () => {
+    setErr("");
+    try { await api.reproGpuRun(); await load(); } catch (e) { setErr((e as Error).message); }
+  };
+  if (err && !r) return <section className="cs-chip"><p className="error" role="alert">{err}</p></section>;
+  if (!r) return <section className="cs-chip"><Loader2 className="spin" /></section>;
+  const g = r.result;
+  const pct = (x: number | null | undefined) => (x == null ? "–" : `${(x * 100).toFixed(0)}%`);
+  return (
+    <section className="cs-chip">
+      <h3 className="arch-h">This computer's GPU against its datasheet</h3>
+      <p className="row-sub">Blocky's architecture models put a chip's speed under a roofline: the larger of compute at peak speed and memory traffic at peak
+        bandwidth. Here a real chip, this computer's GPU, is measured on matrix multiplies from memory-bound to compute-bound and set against that ceiling.
+        The measurement is gentle: short bursts with long pauses (the GPU busy about a fifth of the time), under a minute, stopping well below the GPU safety
+        limit and leaving video memory free.</p>
+      <div className="flow-toolbar">
+        {r.unavailable ? <span className="row-sub">Can't measure here: {r.unavailable}.</span>
+          : <button className="btn" onClick={run} disabled={r.running}>{r.running ? <Loader2 className="spin" /> : <Play />} {r.running ? "Measuring…" : g ? "Measure again" : "Measure the GPU"}</button>}
+        {g && <a className="btn ghost" href="/api/repro/gpu.csv"><Download /> CSV</a>}
+      </div>
+      {(r.error || err) && <p className="error" role="alert">{r.error || err}</p>}
+      {g && <>
+        <div className="arch-big si-big">
+          <div><b>{Math.round(g.measured.gbps)} GB/s</b><span>memory bandwidth measured ({pct(g.of_spec.gbps)} of the datasheet's {g.spec.gbps ?? "–"})</span></div>
+          {Object.entries(g.measured.tflops).map(([d, v]) => <div key={d}><b>{v.toFixed(1)} TFLOPS</b><span>{d === "float16" ? "FP16" : "FP32"} at best
+            {g.spec.dtype === d && g.spec.tflops ? ` (${pct(g.of_spec.tflops)} of the datasheet's ${g.spec.tflops})` : ""}</span></div>)}
+          <div><b>{g.above_spec_roofline} of {g.points.length}</b><span>points above the datasheet roofline (a ceiling: should be 0)</span></div>
+        </div>
+        <Roofline r={g} />
+        <div className="ac-scroll"><table className="arch-table">
+          <thead><tr><th>Multiply M × K × N</th><th>Precision</th><th>FLOP per byte</th><th>Measured (range over bursts)</th><th>Limited by</th><th>Of the measured roofline</th><th>Of the datasheet's</th></tr></thead>
+          <tbody>{g.points.map((p, i) => (
+            <tr key={i}><td className="sc-nowrap">{p.m} × {p.k} × {p.n}</td><td>{p.dtype === "float16" ? "FP16" : "FP32"}</td><td>{p.intensity.toFixed(1)}</td>
+              <td>{p.tflops.toFixed(2)} TFLOPS ({p.tflops_range[0].toFixed(2)}–{p.tflops_range[1].toFixed(2)})</td><td>{p.bound}</td>
+              <td>{pct(p.of_roofline_measured)}</td><td>{pct(p.of_roofline_spec)}</td></tr>))}</tbody>
+        </table></div>
+        <dl className="arch-dl ac-dl">
+          <dt>GPU</dt><dd>{g.gpu}</dd>
+          <dt>Share of the measured roofline</dt><dd>memory-bound: {g.of_roofline_measured.memory_bound ? `${pct(g.of_roofline_measured.memory_bound[0])}–${pct(g.of_roofline_measured.memory_bound[1])}` : "–"};
+            compute-bound: {g.of_roofline_measured.compute_bound ? `${pct(g.of_roofline_measured.compute_bound[0])}–${pct(g.of_roofline_measured.compute_bound[1])}` : "–"} (the best point sets the measured peak, so the top is 100% by definition)</dd>
+          <dt>The run</dt><dd>{g.run.wall_s.toFixed(0)} s, the GPU busy {g.run.busy_s.toFixed(1)} s of it; temperature {g.run.start.temp_c ?? "–"} °C at the start, {g.run.temps_c.max ?? "–"} °C at most
+            {g.run.stopped ? `; stopped early: ${g.run.stopped}` : ""}</dd>
+          <dt>Method</dt><dd>{g.method}</dd>
+          <dt>Datasheet</dt><dd>{g.spec.source}{g.spec.kind ? `: ${g.spec.kind}` : ": no compute peak known for this GPU"}</dd>
+        </dl>
+      </>}
+    </section>
+  );
+}
