@@ -7,6 +7,15 @@ with each release. Results are only comparable within one protocol version.
 ## [Unreleased]
 
 ### Added
+- **A frontier-class model in a small flash box: a model and two experiments** (docs/FLASH_BOX.md, data in docs/flashbox/).
+  `app/flashbox.py` puts a DeepSeek-V3-shaped model (671B, 37B active) in flash with compute under it: with flash
+  sized to the model, tokens/s = read rate per GB × total ÷ active, so bits per weight change the bill, not the speed.
+  Commodity TLC gives 0.46 tokens/s; low-latency SLC (XL-FLASH-like) about 15 tokens/s with $100-207 of memory at
+  late-2026 prices (DRAM $20-28/GB, flash $0.06-0.15/GB). `torch_tools/flasherr.py`: flash read errors in
+  Qwen3.5-0.8B's 4-bit weights do 27-72× less damage stored level-ordered (one weight per cell, value as the level, so
+  a drift moves it one step) than in an SSD's bit layout: at a 1 % cell error rate KL 0.013 against 0.48, with no
+  error correction. `torch_tools/moerouting.py`: four consecutive tokens use 0.75-0.80 of the distinct experts random
+  routing would (Granite 3.1 3B-A800M, OLMoE 1B-7B), worth 1.40-1.47× from DeepSeek-V3's multi-token prediction.
 - **Where a full chip keeps its weights and KV cache** (Full chip tab, `/api/accel/scale`). The KV cache and
   recurrent state can live off chip in DRAM, in on-chip SRAM, or in DRAM stacked on the chip by hybrid bonding; on the
   near-memory chip the weights can live in the banks' SRAM or in the stacked DRAM above them. Stacked DRAM: SeDRAM's
