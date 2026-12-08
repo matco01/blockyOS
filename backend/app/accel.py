@@ -80,6 +80,7 @@ def _mem_summary(mems: dict) -> dict:
     return {k: {x: m.get(x) for x in ("source", "macro", "macros", "capacity_bytes", "width_bits", "pj_per_byte", "area_um2",
                                        "leakage_w", "min_period_s")} for k, m in mems.items()}
 NREG, NACC = 8, 8   # the vector core's vector registers and accumulators
+KV_PLACES = ("dram", "sram", "stacked")   # where the KV cache and recurrent state live
 ARCHS = {"systolic": "systolic array", "vector": "GPU-like vector core", "nmc": "near-memory compute (SRAM banks with lanes)"}
 MAX_PE_SOURCE = 20_000
 
@@ -1288,6 +1289,16 @@ def scale(body: dict) -> dict:
         raise ValueError(f"mem_source must be one of {', '.join(memlib.SOURCES)}")
     if fmt not in FORMATS:
         raise ValueError(f"format must be one of {', '.join(FORMATS)}")
+    kv_place = body.get("kv_memory") or "dram"
+    if kv_place not in KV_PLACES:
+        raise ValueError(f"kv_memory must be one of {', '.join(KV_PLACES)}")
+    w_place = body.get("weights_memory") or "sram"
+    if w_place not in ("sram", "stacked"):
+        raise ValueError("weights_memory must be sram or stacked")
+    if w_place == "stacked" and arch != "nmc":
+        raise ValueError("Weights in stacked DRAM need the near-memory chip: each bank reads the DRAM right above it")
+    stacked_energy = body.get("stacked_energy") or "with_activation"
+    stacked_pj_bit = memlib.stacked_pj_per_bit(stacked_energy)
     wb, ab = FORMATS[fmt]
     if arch == "systolic":
         df = body.get("dataflow", "ws")
@@ -1308,8 +1319,13 @@ def scale(body: dict) -> dict:
     dram_kind = body.get("dram") or "textbook"
     memlib.dram_pj_per_byte(dram_kind)
     kv_bytes = B * (cnt["kv_read"] + cnt["kv_write"] + cnt["state_read"] + cnt["state_write"])
+    kv_store = B * (cnt["kv_bytes_per_token"] * T + cnt["state_bytes"])   # what the cache and state hold
+    layers = _int(body, "stack_layers", 1, 16, 1)
     e_act, e_idle = tile["pj_per_pe_cycle_active"]["mean"], tile["pj_per_pe_cycle_idle"]
     macs = sum(B * m["in"] * m["out"] * (m.get("experts_used") or 1) for m in cnt["tiles"])
+    # Bits times their distance in units of the die's side: wires cost wire_pj_per_bit_mm per bit per mm.
+    wire_bits_side = 0.0
+    stacked_store = stacked_bytes = w_read_bytes = 0.0
 
     if arch == "systolic":
         side = _int(body, "rows", 4, 1024, 128)
@@ -1334,6 +1350,7 @@ def scale(body: dict) -> dict:
         kv_cycles = kv_bytes / c["dram_bytes_per_cycle"]
         busy, waiting = acc["compute_cycles"], acc["stall_cycles"]
         sram_pj = acc["sram_bytes"] * sram["pj_per_byte"]
+        wire_bits_side += acc["sram_bytes"] * 8 * 0.5      # between the SRAM and the array: half the die on average
         dram_bytes = acc["dram_bytes"] + kv_bytes
         mems_area = sram["area_um2"]
         what = f"Systolic {side}×{cols} {fmt} ({DATAFLOWS[c['dataflow']]})"
@@ -1347,26 +1364,41 @@ def scale(body: dict) -> dict:
              "wbits": wb, "abits": ab, "mem_source": src}
         sh = nmc_shape(c)
         units = banks * sh["lanes"]
-        bank = memlib.memory(math.ceil(w_bytes / banks), sh["word_bits"], src, process=proc)
         act = memlib.memory(_flt(body, "buffer_kb", 1, 1e6, 1024.0) * 1024, max(8, c["reuse"] * ab), src, process=proc)
-        f = _flt(body, "clock_hz", 1e6, 5e9, min(tile["fmax_hz"], 1 / bank["min_period_s"]) if bank.get("min_period_s") else tile["fmax_hz"])
-        busy = reads = act_bytes = 0.0
+        bank = memlib.memory(math.ceil(w_bytes / banks), sh["word_bits"], src, process=proc) if w_place == "sram" else None
+        timing = bank or act
+        f = _flt(body, "clock_hz", 1e6, 5e9, min(tile["fmax_hz"], 1 / timing["min_period_s"]) if timing.get("min_period_s") else tile["fmax_hz"])
+        busy = reads = in_bytes = out_bytes = 0.0
         for m in cnt["tiles"]:
             p = nmc_plan(B, m["in"], m["out"], c)
             e = m.get("experts_used") or 1
             busy += p["cycles"] * e
             reads += p["bank_reads"] * e
-            act_bytes += (p["act_bytes"] + p["out_bytes"]) * e
+            in_bytes += p["act_bytes"] * e
+            out_bytes += p["out_bytes"] * e
         kv_cycles = kv_bytes / (dram_gbps * 1e9 / f)
         waiting = 0.0
-        sram_pj = reads * bank["access_pj"] + act_bytes * act["pj_per_byte"]
+        sram_pj = (in_bytes + out_bytes) * act["pj_per_byte"]
+        # Inputs are broadcast to every bank (a tree over the die: about sqrt(banks) die sides of wire); each bank's
+        # outputs go back to the activation memory (half a side on average).
+        wire_bits_side += in_bytes * 8 * math.sqrt(banks) + out_bytes * 8 * 0.5
         dram_bytes = kv_bytes
-        mems_area = banks * bank["area_um2"] + act["area_um2"]
+        mems_area = act["area_um2"]
         resident = True
         what = f"Near-memory {banks} banks × {sh['lanes']} lanes {fmt}"
         times = {"lanes computing (one read per bank per cycle)": busy, "reading the KV cache / state": kv_cycles}
-        weights_where = f"living in the banks: {bank.get('macros', 1)} × {bank.get('macro') or 'memory'} per bank, never moved"
-        mem_desc = {"bank": _mem_summary({"b": bank})["b"], "activations": _mem_summary({"a": act})["a"]}
+        if bank:
+            sram_pj += reads * bank["access_pj"]
+            mems_area += banks * bank["area_um2"]
+            weights_where = f"living in the banks: {bank.get('macros', 1)} × {bank.get('macro') or 'memory'} per bank, never moved"
+            mem_desc = {"bank": _mem_summary({"b": bank})["b"], "activations": _mem_summary({"a": act})["a"]}
+        else:
+            w_read_bytes = reads * sh["word_bits"] / 8
+            stacked_store += w_bytes
+            stacked_bytes += w_read_bytes
+            what += ", weights in stacked DRAM"
+            weights_where = "in the DRAM stacked on the chip: each bank reads the part right above it, never moved sideways"
+            mem_desc = {"activations": _mem_summary({"a": act})["a"]}
     else:
         cores = _int(body, "cores", 1, 100_000, 64)
         lanes = _int(body, "lanes", 1, 64, 16)
@@ -1387,23 +1419,65 @@ def scale(body: dict) -> dict:
         waiting = max(0.0, (0 if resident else wbytes) / (dram_gbps * 1e9 / f) - busy)
         kv_cycles = kv_bytes / (dram_gbps * 1e9 / f)
         sram_pj = wbytes * sram["pj_per_byte"]
+        wire_bits_side += wbytes * 8 * 0.5                 # from the SRAM to the cores: half the die on average
         mems_area = sram["area_um2"]
         what = f"GPU-like: {cores} cores × {lanes} lanes {fmt}"
         times = {"cores issuing instructions": busy, "waiting for weights from DRAM": waiting, "reading the KV cache / state": kv_cycles}
         weights_where = "kept in on-chip SRAM, loaded into registers" if resident else "streamed from DRAM every token (they don't fit on chip)"
         mem_desc = {"SRAM": _mem_summary({"s": sram})["s"]}
 
-    cycles = sum(times.values())
-    unit_pj = units * (busy * e_act + (cycles - busy) * e_idle)
-    dram_pj = dram_bytes * memlib.dram_pj_per_byte(dram_kind)
-    per_tok_j = (unit_pj + sram_pj + dram_pj) / B * 1e-12
-    tps = B * f / cycles
+    kv_key = "reading the KV cache / state"
+    kv_mem = None
+    if kv_place != "dram":
+        dram_bytes -= kv_bytes
+    if kv_place == "sram":
+        # The cache in on-chip SRAM, split over as many memories as the chip has banks (else 64), one 64-bit word
+        # each per cycle; on the near-memory chip each bank keeps its own heads' cache, so nothing crosses the die.
+        kv_banks = banks if arch == "nmc" else 64
+        kv_mem = memlib.memory(max(1.0, kv_store / kv_banks), 64, src, process=proc)
+        sram_pj += kv_bytes * kv_mem["pj_per_byte"]
+        mems_area += kv_banks * kv_mem["area_um2"]
+        times[kv_key] = kv_bytes / (kv_banks * 8)
+        if arch != "nmc":
+            wire_bits_side += kv_bytes * 8 * 0.5
+        mem_desc["KV cache and state"] = _mem_summary({"k": kv_mem})["k"]
+    elif kv_place == "stacked":
+        stacked_store += kv_store
+        stacked_bytes += kv_bytes
     logic_mm2 = units * tile["area_per_pe_um2"] * 1e-6
+    die_mm2 = logic_mm2 + mems_area * 1e-6
+    stacked = None
+    if stacked_store:
+        # The DRAM bonded on top covers at least the logic die, in `layers` layers; bandwidth grows with its capacity.
+        s = memlib.STACKED_DRAM
+        dram_mm2 = max(stacked_store * 8 / (s["mbit_per_mm2"] * 1e6) / layers, die_mm2)
+        built = dram_mm2 * layers * s["mbit_per_mm2"] * 1e6 / 8
+        per_cycle = built * 8 / 1e9 * s["gbps_per_gbit"] * 1e9 / f
+        if kv_place == "stacked":
+            times[kv_key] = kv_bytes / per_cycle
+        if w_read_bytes:
+            times["waiting for weights from the stacked DRAM"] = max(0.0, w_read_bytes / per_cycle - busy)
+        stacked = {"used_bytes": stacked_store, "capacity_bytes": built, "bandwidth_Bps": per_cycle * f, "pj_per_bit": stacked_pj_bit,
+                   "energy": stacked_energy, "layers": layers, "die_mm2": dram_mm2,
+                   "source": s["interface_source"] + ("; " + s["activation_source"] if stacked_energy == "with_activation" else "")
+                             + "; density: " + s["density_source"]}
+        mem_desc["stacked DRAM"] = {"source": "stacked", "capacity_bytes": built, "pj_per_byte": stacked_pj_bit * 8,
+                                    "area_um2": stacked["die_mm2"] * 1e6, "about": stacked["source"]}
+    # Attention scores and state updates: multiply-adds on the same units, overlapped with reading the cache.
+    attn = B * (cnt["attn_macs"] + cnt["state_macs"])
+    times[kv_key] = max(times[kv_key], attn / units)
+    cycles = sum(times.values())
+    unit_pj = units * (busy * e_act + (cycles - busy) * e_idle) + attn * (e_act - e_idle)
+    dram_pj = dram_bytes * memlib.dram_pj_per_byte(dram_kind)
+    stacked_pj = stacked_bytes * 8 * stacked_pj_bit
+    wire_pj = wire_bits_side * math.sqrt(die_mm2) * memlib.wire_pj_per_bit_mm(proc)
+    per_tok_j = (unit_pj + sram_pj + dram_pj + stacked_pj + wire_pj) / B * 1e-12
+    tps = B * f / cycles
     util = macs / (units * cycles)
     per_mac = unit_pj / max(1.0, macs) * 1e-12
     design = {"name": f"{what}, sky130 tile",
               "about": f"Scaled from a measured {tile['key']} tile at {f / 1e6:.0f} MHz; memories: {memlib.SOURCES[src]}.",
-              "memories": [archlab._mem("On-chip SRAM", max(1.0, sum(m.get("capacity_bytes") or 0 for m in mem_desc.values())),
+              "memories": [archlab._mem("On-chip SRAM", max(1.0, sum(m.get("capacity_bytes") or 0 for m in mem_desc.values() if m.get("source") != "stacked")),
                                         units * f * (wb + ab) / 8, next(iter(mem_desc.values()))["pj_per_byte"] or 1.0,
                                         on_chip=True, source="measured" if src == "openram" else src),
                            archlab._mem("DRAM", 64e9, dram_gbps * 1e9, memlib.dram_pj_per_byte(dram_kind), source=dram_kind)],
@@ -1411,16 +1485,34 @@ def scale(body: dict) -> dict:
                           "source": f"measured: sky130 {tile['key']} tile, energy per useful MAC at this utilization"},
               "weights": {"placement": "resident" if resident else "streamed", "memory": "On-chip SRAM" if resident else "DRAM"},
               "kv_memory": "DRAM", "state_memory": "DRAM", "act_memory": "On-chip SRAM"}
+    if stacked:
+        design["memories"].append(archlab._mem("Stacked DRAM", stacked["capacity_bytes"], stacked["bandwidth_Bps"], stacked_pj_bit * 8,
+                                               on_chip=True, source="stacked"))
+        if w_place == "stacked":
+            design["weights"] = {"placement": "resident", "memory": "Stacked DRAM"}
+    if kv_place != "dram":
+        design["kv_memory"] = design["state_memory"] = "Stacked DRAM" if kv_place == "stacked" else "On-chip SRAM"
+    energy = {"compute units (measured tile, scaled)": unit_pj / B * 1e-12, f"on-chip SRAM ({src})": sram_pj / B * 1e-12,
+              "wires across the chip": wire_pj / B * 1e-12,
+              f"DRAM ({memlib.DRAM_TYPES[dram_kind]['label']})": dram_pj / B * 1e-12}
+    if stacked:
+        energy["stacked DRAM"] = stacked_pj / B * 1e-12
+    area = {"compute units (measured tile, scaled)": logic_mm2, f"memories ({src})": mems_area * 1e-6, "total": die_mm2}
+    if stacked:
+        area["stacked DRAM die"] = stacked["die_mm2"]
+        area["footprint"] = max(die_mm2, stacked["die_mm2"])
+    places = {"dram": "DRAM", "sram": "on-chip SRAM", "stacked": "stacked DRAM"}
     return {"arch": arch, "what": what, "array": {"units": units, "format": fmt, **({"rows": side, "cols": cols, "dataflow": c["dataflow"]} if arch == "systolic" else {})},
             "clock_hz": f, "batch": B, "context": T,
             "model": {"name": model["name"], "weights": cnt["weights_on_chip"], "weight_bytes": w_bytes},
             "weights_resident": resident, "weights_where": weights_where,
             "tokens_per_s": tps, "energy_per_token_j": per_tok_j, "power_w": per_tok_j * tps,
             "utilization": util, "time_share": {k: v / cycles for k, v in times.items()}, "bottleneck": max(times, key=times.get),
-            "energy_j": {"compute units (measured tile, scaled)": unit_pj / B * 1e-12, f"on-chip SRAM ({src})": sram_pj / B * 1e-12,
-                         f"DRAM ({memlib.DRAM_TYPES[dram_kind]['label']})": dram_pj / B * 1e-12},
-            "area_mm2": {"compute units (measured tile, scaled)": logic_mm2, f"memories ({src})": mems_area * 1e-6,
-                         "total": logic_mm2 + mems_area * 1e-6},
+            "energy_j": energy, "area_mm2": area,
+            "placement": {"weights": "stacked DRAM" if w_place == "stacked" else ("on-chip SRAM" if resident else "DRAM"),
+                          "kv_cache_and_state": places[kv_place]},
+            "kv_store_bytes": kv_store, "stacked_dram": stacked,
+            "wire_pj_per_bit_mm": memlib.wire_pj_per_bit_mm(proc), "wire_source": memlib.WIRE_SOURCE,
             "memories": mem_desc, "peak_macs_per_s": units * f, "pj_per_mac_at_this_utilization": per_mac * 1e12,
             "tile": {"key": tile["key"], "rows": tile.get("rows"), "cols": tile.get("cols"), "lanes": tile.get("lanes"),
                      "fmax_hz": tile["fmax_hz"], "area_per_pe_um2": tile["area_per_pe_um2"], "pj_per_pe_cycle_active": e_act,
@@ -1429,8 +1521,11 @@ def scale(body: dict) -> dict:
             "process": proc,
             "scaling_check": _scaling_summary(arch, body.get("dataflow", "ws"), fmt, proc, units),
             "scope": f"{processes.get(proc)['label']}: logic measured on this process. Per-unit energy and area are the "
-                     "tile's, assumed the same in a large chip (no wire or clock-tree growth); memories built from the chosen "
-                     "source's blocks. Attention and recurrent state are treated as DRAM traffic at full bandwidth. " + assumed(src, dram_kind)}
+                     "tile's, assumed the same in a large chip (no clock-tree growth); wires across the die are counted from "
+                     "the die's side at a published energy per bit and mm, without repeaters or a network on chip; memories "
+                     "built from the chosen source's blocks. The KV cache and recurrent state are read at their memory's full "
+                     "bandwidth, the attention and state math on the same units. " + assumed(src, dram_kind)
+                     + (f" Stacked DRAM: {stacked['pj_per_bit']:.2f} pJ/bit ({stacked['source']})." if stacked else "")}
 
 
 # ---------- Any designs on the same model ----------

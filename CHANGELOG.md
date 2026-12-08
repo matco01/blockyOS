@@ -7,6 +7,14 @@ with each release. Results are only comparable within one protocol version.
 ## [Unreleased]
 
 ### Added
+- **Where a full chip keeps its weights and KV cache** (Full chip tab, `/api/accel/scale`). The KV cache and
+  recurrent state can live off chip in DRAM, in on-chip SRAM, or in DRAM stacked on the chip by hybrid bonding; on the
+  near-memory chip the weights can live in the banks' SRAM or in the stacked DRAM above them. Stacked DRAM: SeDRAM's
+  measured 0.88 pJ/bit interface (IEDM 2020) plus HBM2's row activation (1.21 pJ/bit, O'Connor et al. MICRO 2017)
+  or the interface alone as a lower bound, 34 GB/s per Gbit, 64 Mb/mm² per layer (Niu et al., ISSCC 2022), 1 to 16
+  layers. On ASAP7 int4 tiles and the 1.3B-class transformer at batch 1, the KV cache in SRAM instead of LPDDR4 takes
+  the near-memory chip from 2.94 to 0.51 mJ per token; weights in stacked DRAM cost 10.6 mJ per token (5.2 with the
+  interface alone), because row activation, not the interface, dominates.
 - **This computer's GPU against its datasheet** ("vs. real chips", `/api/repro/gpu`, CSV). The roofline Blocky's
   architecture models use, checked on a real chip: memory bandwidth and FP16/FP32 matrix multiplies from
   matrix-vector to square, against the datasheet's ceiling and the measured one, drawn as a roofline. Gentle by design:
@@ -210,6 +218,10 @@ with each release. Results are only comparable within one protocol version.
   Settings → GPU safety; a banner shows the pause everywhere. AI assistants can't resume.
 
 ### Changed
+- **Full chips pay for wires and attention math.** Every full chip now counts its wires across the die (Keckler et al.,
+  IEEE Micro 2011: 310 pJ per 256 bits over 10 mm at 40 nm, 174 pJ at 10 nm for 7 nm) and the attention and state
+  multiply-adds, which were left out before. Results change slightly: the 1.3B-class transformer on an ASAP7 int4
+  near-memory chip with its KV cache in LPDDR4 went from 2.87 to 2.94 mJ per token.
 - **Measurement protocol `blocky-profile/4`: one GPU layout per run.** llama-bench used its own fit with 512 MiB free,
   while the server and the memory analysis used another, so for models that didn't fit entirely on the GPU the speed
   came from a different layout than the one analysed (seen as decode speed above the bandwidth limit). Now the server

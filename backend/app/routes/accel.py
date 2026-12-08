@@ -111,7 +111,8 @@ def accel_scaling_csv(dataflow: str = "ws", format: str = "int8", process: str =
 def accel_scale(body: dict):
     """A measured tile scaled to a full chip running a model: arch systolic (rows, cols, dataflow, sram_mb, buffer_kb),
     nmc (banks, reuse, bank_macros, buffer_kb) or vector (cores, lanes, sram_mb); format, mem_source, clock_hz,
-    dram_gbps, model (an architecture-level preset), batch, context."""
+    dram_gbps, model (an architecture-level preset), batch, context; kv_memory (dram, sram, stacked), on nmc
+    weights_memory (sram, stacked), stack_layers, stacked_energy (with_activation, interface)."""
     try:
         return accel.scale(body)
     except ValueError as e:

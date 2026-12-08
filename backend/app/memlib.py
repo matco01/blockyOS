@@ -241,6 +241,43 @@ DRAM_TYPES = {
 }
 
 
+# ---------- DRAM stacked on the logic die, and wires across a chip ----------
+
+# A DRAM wafer hybrid-bonded face to face on the logic wafer: each part of the logic reads the DRAM right above it,
+# through thousands of short vertical bonds, with no I/O bus.
+STACKED_DRAM = {
+    "interface_pj_per_bit": 0.88, "interface_kind": "measured on silicon",
+    "interface_source": "SeDRAM, IEDM 2020 (doi 10.1109/IEDM13553.2020.9372039): a DRAM array hybrid-bonded on logic, "
+                        "0.88 pJ/bit logic-to-memory interface, 34 GB/s per Gbit",
+    "activation_pj_per_bit": DRAM_TYPES["hbm2"]["breakdown_pj_per_bit"]["activation"],
+    "activation_source": "row activation as in HBM2 (O'Connor et al., MICRO 2017: 1.21 pJ/bit); SeDRAM's 0.88 pJ/bit is "
+                         "the interface, so the array's own activation is added on top unless you choose interface only",
+    "gbps_per_gbit": 34.0,
+    "mbit_per_mm2": 64.0,
+    "density_source": "D. Niu et al., ISSCC 2022: 3D logic-to-DRAM hybrid bonding with a process-near-memory engine, "
+                      "64 Mb/mm² (one DRAM layer)",
+}
+STACKED_ENERGY = ("with_activation", "interface")
+
+
+def stacked_pj_per_bit(energy: str = "with_activation") -> float:
+    if energy not in STACKED_ENERGY:
+        raise ValueError(f"stacked_energy must be one of {', '.join(STACKED_ENERGY)}")
+    s = STACKED_DRAM
+    return s["interface_pj_per_bit"] + (s["activation_pj_per_bit"] if energy == "with_activation" else 0.0)
+
+
+# Moving bits along on-chip wires: Keckler et al., "GPUs and the future of parallel computing" (IEEE Micro 2011, and
+# the MICRO 2011 keynote): 256 bits over 10 mm cost 310 pJ at 40 nm and 174 pJ projected at 10 nm.
+WIRE_PJ_PER_BIT_MM = {"sky130": 310 / 2560, "asap7": 174 / 2560}
+WIRE_SOURCE = ("Keckler et al., IEEE Micro 2011 / MICRO 2011 keynote: 256 bits over 10 mm, 310 pJ at 40 nm, 174 pJ at "
+               "10 nm (used for 7 nm); sky130 uses the 40 nm figure, which is low for its 1.8 V wires")
+
+
+def wire_pj_per_bit_mm(process: str) -> float:
+    return WIRE_PJ_PER_BIT_MM.get(process, WIRE_PJ_PER_BIT_MM["sky130"])
+
+
 def dram_types() -> dict:
     return DRAM_TYPES
 

@@ -247,3 +247,55 @@ def test_full_chip_counts_the_wait_between_layers(tmp_path, monkeypatch):
     r = accel.scale({"rows": 64, "batch": 8, "model": "transformer", "mem_source": "textbook"})
     assert r["time_share"]["between layers (draining, activation unit)"] > 0
     assert sum(r["time_share"].values()) == pytest.approx(1.0)
+
+
+def _nmc_tile(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    tile = {"key": "nmc-lanes-int4", "kind": "nmc", "lanes": 8, "fmax_hz": 1e8, "area_per_pe_um2": 2500.0,
+            "pj_per_pe_cycle_active": {"mean": 2.0, "values": [2.0]}, "pj_per_pe_cycle_idle": 0.5}
+    (tmp_path / "accel").mkdir()
+    (tmp_path / "accel" / "tile-nmc-lanes-int4.json").write_text(json.dumps(tile))
+    return {"arch": "nmc", "format": "int4", "model": "transformer", "mem_source": "textbook", "banks": 64, "reuse": 1,
+            "dram": "lpddr4", "context": 1024}
+
+
+def test_kv_cache_where_it_lives(tmp_path, monkeypatch):
+    body = _nmc_tile(tmp_path, monkeypatch)
+    off, sram, stacked = (accel.scale({**body, "kv_memory": k}) for k in ("dram", "sram", "stacked"))
+    lp = "DRAM (LPDDR4)"
+    assert off["energy_j"][lp] > 0 and sram["energy_j"][lp] == 0 and stacked["energy_j"][lp] == 0
+    # In SRAM the cache costs die area; stacked, it sits in the DRAM bonded on top, which covers the whole die.
+    assert sram["area_mm2"]["total"] > off["area_mm2"]["total"] and "KV cache and state" in sram["memories"]
+    st = stacked["stacked_dram"]
+    assert stacked["area_mm2"]["stacked DRAM die"] >= stacked["area_mm2"]["total"] and st["used_bytes"] == stacked["kv_store_bytes"]
+    assert st["capacity_bytes"] >= st["used_bytes"] and st["pj_per_bit"] == pytest.approx(0.88 + 1.21)
+    kv_bytes_per_token = off["energy_j"][lp] / (accel.memlib.dram_pj_per_byte("lpddr4") * 1e-12)
+    assert stacked["energy_j"]["stacked DRAM"] == pytest.approx(kv_bytes_per_token * 8 * 2.09e-12)
+    lean = accel.scale({**body, "kv_memory": "stacked", "stacked_energy": "interface"})
+    assert lean["energy_j"]["stacked DRAM"] == pytest.approx(stacked["energy_j"]["stacked DRAM"] * 0.88 / 2.09)
+    assert stacked["placement"]["kv_cache_and_state"] == "stacked DRAM" and stacked["design"]["kv_memory"] == "Stacked DRAM"
+    with pytest.raises(ValueError, match="kv_memory"):
+        accel.scale({**body, "kv_memory": "cloud"})
+
+
+def test_weights_in_stacked_dram(tmp_path, monkeypatch):
+    body = {**_nmc_tile(tmp_path, monkeypatch), "buffer_kb": 16}
+    sram = accel.scale(body)
+    up = accel.scale({**body, "weights_memory": "stacked"})
+    assert up["placement"]["weights"] == "stacked DRAM" and "bank" not in up["memories"]
+    assert up["area_mm2"]["total"] < sram["area_mm2"]["total"] and up["stacked_dram"]["used_bytes"] >= up["model"]["weight_bytes"]
+    # More DRAM layers: a smaller footprint for the same bits.
+    four = accel.scale({**body, "weights_memory": "stacked", "stack_layers": 4})
+    assert four["area_mm2"]["stacked DRAM die"] < up["area_mm2"]["stacked DRAM die"]
+    with pytest.raises(ValueError, match="near-memory"):
+        accel.scale({**body, "arch": "vector", "weights_memory": "stacked"})
+
+
+def test_wires_and_attention_math_are_counted(tmp_path, monkeypatch):
+    body = {**_nmc_tile(tmp_path, monkeypatch), "kv_memory": "sram"}
+    short, long = accel.scale({**body, "context": 16}), accel.scale({**body, "context": 4096})
+    assert short["energy_j"]["wires across the chip"] > 0 and short["wire_pj_per_bit_mm"] == pytest.approx(31 / 256)
+    # A longer context: more attention multiply-adds on the same units, and a bigger cache to read.
+    unit = "compute units (measured tile, scaled)"
+    assert long["energy_j"][unit] > short["energy_j"][unit]
+    assert long["time_share"]["reading the KV cache / state"] > short["time_share"]["reading the KV cache / state"]

@@ -43,7 +43,8 @@ type Scale = {
   model: { name: string; weights: number; weight_bytes: number }; weights_resident: boolean; weights_where: string; tokens_per_s: number; energy_per_token_j: number; power_w: number;
   utilization: number; time_share: Record<string, number>; bottleneck: string; energy_j: Record<string, number>; area_mm2: Record<string, number>; memories: Record<string, Mem>;
   peak_macs_per_s: number; pj_per_mac_at_this_utilization: number; design: Record<string, unknown> & { name: string; compute: { macs_per_s: number; pj_per_mac: number } }; scope: string;
-  scaling_check?: ScalingSummary | null;
+  scaling_check?: ScalingSummary | null; placement: { weights: string; kv_cache_and_state: string }; kv_store_bytes: number;
+  stacked_dram: { capacity_bytes: number; used_bytes: number; bandwidth_Bps: number; pj_per_bit: number; layers: number; die_mm2: number } | null;
 };
 type ScalingSummary = { run: boolean; note?: string; sides?: number[]; worst_prediction_error?: Record<"area" | "fmax" | "energy_per_cycle", number | null>;
   largest_measured_units?: number; extrapolation_factor?: number };
@@ -410,7 +411,8 @@ function ScalingCheck({ process, dataflow, format }: { process: string; dataflow
 function ChipTab({ tiles, onApply }: { tiles: TileSummary[]; onApply?: (x: Record<string, number>) => void }) {
   const [arch, setArch] = useState<Arch>("systolic");
   const [cfg, setCfg] = useState({ process: "sky130", tile: "", rows: 128, banks: 1024, reuse: 2, bank_macros: 1, cores: 64, lanes: 16, sram_mb: 8, buffer_kb: 512,
-    dram_gbps: 100, model: "transformer", batch: 1, context: 2048, clock_mhz: 0, mem_source: "openram", dram: "hbm2" });
+    dram_gbps: 100, model: "transformer", batch: 1, context: 2048, clock_mhz: 0, mem_source: "openram", dram: "hbm2",
+    kv_memory: "dram", weights_memory: "sram", stack_layers: 1, stacked_energy: "with_activation" });
   const [presets, setPresets] = useState<ArchPresets | null>(null);
   const [res, setRes] = useState<Scale | null>(null);
   const [busy, setBusy] = useState(false), [err, setErr] = useState(""), [saved, setSaved] = useState(false);
@@ -425,9 +427,10 @@ function ChipTab({ tiles, onApply }: { tiles: TileSummary[]; onApply?: (x: Recor
     setBusy(true); setErr(""); setSaved(false);
     try {
       setRes(await api.accelScale({ arch, process: cfg.process, format: tile.format, mem_source: validSource(cfg.process, cfg.mem_source), dram: cfg.dram, dram_gbps: cfg.dram_gbps, model: cfg.model, batch: cfg.batch, context: cfg.context,
+        kv_memory: cfg.kv_memory, stack_layers: cfg.stack_layers, stacked_energy: cfg.stacked_energy,
         ...(cfg.clock_mhz ? { clock_hz: cfg.clock_mhz * 1e6 } : {}),
         ...(arch === "systolic" ? { dataflow: tile.dataflow.replace(/_pe.*/, ""), rows: cfg.rows, cols: cfg.rows, sram_mb: cfg.sram_mb, buffer_kb: cfg.buffer_kb } : {}),
-        ...(arch === "nmc" ? { banks: cfg.banks, reuse: cfg.reuse, bank_macros: cfg.bank_macros, buffer_kb: cfg.buffer_kb } : {}),
+        ...(arch === "nmc" ? { banks: cfg.banks, reuse: cfg.reuse, bank_macros: cfg.bank_macros, buffer_kb: cfg.buffer_kb, weights_memory: cfg.weights_memory } : {}),
         ...(arch === "vector" ? { cores: cfg.cores, lanes: cfg.lanes, sram_mb: cfg.sram_mb } : {}) }) as Scale);
     } catch (e) { setErr((e as Error).message); }
     setBusy(false);
@@ -451,6 +454,14 @@ function ChipTab({ tiles, onApply }: { tiles: TileSummary[]; onApply?: (x: Recor
             {n("clock_mhz", "Clock (MHz, 0 = the tile's and memory's)", 0, 5000)}
             <DramSelect value={cfg.dram} onChange={(v) => setCfg({ ...cfg, dram: v })} />
             {n("dram_gbps", "DRAM bandwidth (GB/s)", 1, 100000)}
+            <label>KV cache and state in<select className="field select" value={cfg.kv_memory} onChange={(e) => setCfg({ ...cfg, kv_memory: e.target.value })}>
+              <option value="dram">DRAM, off the chip</option><option value="sram">On-chip SRAM</option><option value="stacked">DRAM stacked on the chip</option></select></label>
+            {arch === "nmc" && <label>Weights in<select className="field select" value={cfg.weights_memory} onChange={(e) => setCfg({ ...cfg, weights_memory: e.target.value })}>
+              <option value="sram">The banks' SRAM</option><option value="stacked">DRAM stacked on the banks</option></select></label>}
+            {(cfg.kv_memory === "stacked" || (arch === "nmc" && cfg.weights_memory === "stacked")) && <>
+              {n("stack_layers", "Stacked DRAM layers", 1, 16)}
+              <label>Stacked DRAM energy<select className="field select" value={cfg.stacked_energy} onChange={(e) => setCfg({ ...cfg, stacked_energy: e.target.value })}>
+                <option value="with_activation">Interface + row activation (2.09 pJ/bit)</option><option value="interface">Interface only (0.88 pJ/bit, a lower bound)</option></select></label></>}
             <label>Model<select className="field select" value={cfg.model} onChange={(e) => setCfg({ ...cfg, model: e.target.value })}>
               {Object.entries(presets?.models ?? { transformer: { name: "transformer" } }).map(([k, m]) => <option key={k} value={k}>{m.name}</option>)}</select></label>
             {n("batch", "Batch (tokens at once)", 1, 4096)}
@@ -474,6 +485,8 @@ function ChipTab({ tiles, onApply }: { tiles: TileSummary[]; onApply?: (x: Recor
           <dl className="arch-dl ac-dl">
             <dt>Where the time goes</dt><dd>{Object.entries(res.time_share).map(([k, v]) => `${k} ${pct(v)}`).join(" · ")}</dd>
             <dt>Weights</dt><dd>{si(res.model.weight_bytes, "B")} in {res.array.format}: {res.weights_where}</dd>
+            <dt>KV cache and state</dt><dd>{si(res.kv_store_bytes, "B")} in {res.placement.kv_cache_and_state}</dd>
+            {res.stacked_dram && <><dt>Stacked DRAM</dt><dd>{si(res.stacked_dram.used_bytes, "B")} used of {si(res.stacked_dram.capacity_bytes, "B")} · {si(res.stacked_dram.bandwidth_Bps, "B/s")} · {res.stacked_dram.pj_per_bit.toFixed(2)} pJ/bit · {res.stacked_dram.layers} layer{res.stacked_dram.layers > 1 ? "s" : ""}</dd></>}
             <dt>Energy per token</dt><dd>{Object.entries(res.energy_j).map(([k, v]) => `${k} ${si(v, "J")}`).join(" · ")}</dd>
             <dt>Area</dt><dd>{Object.entries(res.area_mm2).filter(([k]) => k !== "total").map(([k, v]) => `${k} ${v.toFixed(2)} mm²`).join(" · ")}</dd>
             <dt>Peak · energy per multiply-add here</dt><dd>{si(res.peak_macs_per_s, "MAC/s")} · {si(res.pj_per_mac_at_this_utilization * 1e-12, "J")}</dd>

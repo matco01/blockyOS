@@ -683,6 +683,27 @@ With 7 nm memories, the memory-centred chip becomes buildable: on the 1.3B-class
 187 mm² (5 W), against 101 tokens/s at 36 mJ for a 128 × 128 ASAP7 systolic array streaming its weights from HBM2; on
 sky130 the same near-memory chip needs 80,000 mm². At batch 64 the systolic array passes it (3,438 against 2,942
 tokens/s, 3.9 against 4.3 mJ per token).
+(Those figures predate the wires and the attention math being counted; see below.)
+
+**Where the weights and the KV cache live** (`scale`: `kv_memory` dram, sram or stacked; on the near-memory chip
+`weights_memory` sram or stacked; `stack_layers`; `stacked_energy`). Every full chip now also pays for its wires
+across the die (Keckler et al., IEEE Micro 2011: 310 pJ per 256 bits over 10 mm at 40 nm, 174 pJ at 10 nm, used for
+7 nm; the near-memory chip broadcasts each input over a tree of about sqrt(banks) die sides and gathers outputs over
+half a side; the others carry their SRAM traffic half a side) and for the attention and state multiply-adds, on the
+same units, overlapped with reading the cache. DRAM stacked on the logic (hybrid bonding) is SeDRAM's measured
+0.88 pJ/bit interface (IEDM 2020, 34 GB/s per Gbit) plus HBM2's row activation (1.21 pJ/bit) unless "interface only"
+is chosen, at 64 Mb/mm² per layer (Niu et al., ISSCC 2022); it covers at least the logic die, and its bandwidth
+grows with its capacity.
+
+A study on ASAP7 int4 near-memory tiles (LPDDR4 at 34 GB/s off chip, context 2048, best of 128 / 512 / 2,048 banks;
+CSV from the study script): with everything in SRAM, the 1.3B-class transformer at batch 1 takes 0.51 mJ per token at
+320 tokens/s in 213 mm², against 2.94 mJ with its KV cache in LPDDR4 and 20.6 mJ for a 32 × 32 systolic array
+streaming its weights. Stacked DRAM saves less than its interface figure suggests, because row activation dominates:
+weights in stacked DRAM cost 10.6 mJ per token at batch 1 (5.2 with the interface alone), and the KV cache in stacked
+DRAM 2.16 mJ. A 7B-class transformer (Mistral-7B shape) all in SRAM is 3.2 mJ per token at 61 tokens/s but needs
+1,237 mm², over one die's reticle limit (about 858 mm²), so it would take two chips and the link between them (not
+modelled); with its weights in stacked DRAM it fits in 486 mm² at 27.7 to 64.7 mJ per token, against 118 mJ for the
+systolic chip streaming from LPDDR4.
 
 ## Papers that seed the Papers tab
 
