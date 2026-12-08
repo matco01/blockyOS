@@ -104,7 +104,9 @@ DEFAULT_SETTINGS = {
 
 @contextmanager
 def connect():
-    conn = sqlite3.connect(config.DB_PATH)
+    # Background tasks write too: wait up to 30 s for another writer instead of failing at SQLite's default 5 s
+    # (on a slow machine, or a loaded CI runner, a 5 s wait was sometimes not enough).
+    conn = sqlite3.connect(config.DB_PATH, timeout=30)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     try:
