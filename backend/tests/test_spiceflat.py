@@ -66,6 +66,8 @@ def test_a_missing_device_is_an_error(tmp_path):
     (tmp_path / "devices.spice").write_text(DEVICES)
     with pytest.raises(ValueError, match="sky130_fd_pr__pfet_01v8"):
         spiceflat.hoist("X1 a b c d sky130_fd_pr__pfet_01v8 w=1 l=0.15", tmp_path / "kit.lib.spice")
+    with pytest.raises(ValueError, match="Mismatch"):
+        spiceflat.hoist("X1 a b c d sky130_fd_pr__nfet_01v8 w=1 l=0.15", tmp_path / "kit.lib.spice", corner="tt_mm")
 
 
 @pytest.mark.skipif(not memlib.macros() or not config.tool("ngspice"), reason="the sky130 SRAM macros or ngspice are missing")

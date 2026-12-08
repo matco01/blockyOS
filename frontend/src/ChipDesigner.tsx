@@ -6,21 +6,23 @@ import { api } from "./api";
 import { si } from "./ArchLevel";
 
 type Ops = "W" | "I" | "O";
-type Buffer = { name: string; bytes: number; holds: Ops[]; pj_per_byte?: number };
+type Buffer = { name: string; bytes: number; holds: Ops[]; pj_per_byte?: number; pj_per_byte_write?: number; energy_from?: string };
+type Energy = { id: string; kind: "sram" | "dram"; label: string; pj_per_byte: number; pj_per_byte_write?: number; from: string };
 export type ChipDesc = {
   name: string; template: string; source?: string; rows: number; cols: number; clock_mhz: number; psum_bits?: number;
   accumulate?: "buffer" | "array"; stationary?: Ops | null;
   stationary_load?: { kind: "shift" | "bus"; values_per_cycle?: number; latency?: number; double_buffered?: boolean };
   pipeline_cycles?: number; streams?: Partial<Record<Ops | "psum_in", number>>; pe_storage?: Partial<Record<Ops, number>>;
-  buffers: Buffer[]; dram: { bytes_per_cycle: number; overlap?: Ops[]; pj_per_byte?: number };
+  buffers: Buffer[]; dram: { bytes_per_cycle: number; overlap?: Ops[]; pj_per_byte?: number; energy_from?: string };
   activation_values_per_cycle?: number | null; pj_per_mac?: number;
 };
 type Catalog = { presets: Record<string, ChipDesc>; templates: Record<string, string>; categories: Record<string, string>;
-  workloads: Record<string, { label: string; batch: number }>; limits: { steps_per_run: number; layers: number } };
+  workloads: Record<string, { label: string; batch: number }>; limits: { steps_per_run: number; layers: number }; energies: Energy[] };
 type LayerRes = { name: string; macs: number; steps: number; cycles: number; time_s: number; utilization: number; active_pes: number;
   bottleneck: string; breakdown: Record<string, number>; dram_bytes: Record<Ops, number>; energy_j: number | null; gemm_view: boolean };
 type RunRes = { layers: LayerRes[]; cycles: number; time_s: number; macs: number; peak_macs_per_s: number; macs_per_s: number; utilization: number;
-  breakdown: Record<string, number>; bottleneck: string; dram_bytes: number; energy_j: number | null; not_modeled: string };
+  breakdown: Record<string, number>; bottleneck: string; dram_bytes: number; energy_j: number | null;
+  energy_parts_j: Record<string, number> | null; not_modeled: string };
 
 const pct = (x: number, d = 1) => `${(x * 100).toFixed(d)}%`;
 const OPS: [Ops, string][] = [["W", "weights"], ["I", "inputs"], ["O", "outputs"]];
@@ -83,6 +85,17 @@ export function OwnChipTab() {
   const gbps = chip.dram.bytes_per_cycle * chip.clock_mhz * 1e6 / 1e9;
   const set = (patch: Partial<ChipDesc>) => update({ ...chip, ...patch });
   const setBuf = (i: number, patch: Partial<Buffer>) => set({ buffers: chip.buffers.map((b, k) => (k === i ? { ...b, ...patch } : b)) });
+  const energyOf = (kind: "sram" | "dram", id: string) => cat?.energies.find((e) => e.kind === kind && e.id === id);
+  const sramFrom = (i: number, id: string) => {
+    const e = energyOf("sram", id);
+    setBuf(i, e ? { pj_per_byte: +e.pj_per_byte.toPrecision(4), pj_per_byte_write: +(e.pj_per_byte_write ?? e.pj_per_byte).toPrecision(4), energy_from: `${e.label}: ${e.from}` }
+      : { energy_from: "" });
+  };
+  const dramFrom = (id: string) => {
+    const e = energyOf("dram", id);
+    set({ dram: { ...chip.dram, ...(e ? { pj_per_byte: +e.pj_per_byte.toPrecision(4), energy_from: `${e.label}: ${e.from}` } : { energy_from: "" }) } });
+  };
+  const chosen = (kind: "sram" | "dram", from?: string) => cat?.energies.find((e) => e.kind === kind && from?.startsWith(`${e.label}:`))?.id ?? "";
 
   const body = () => {
     const b: Record<string, unknown> = { chip };
@@ -125,6 +138,12 @@ export function OwnChipTab() {
           <label>Clock (MHz)<input className="field" type="number" min={1} step="any" value={chip.clock_mhz} onChange={(e) => set({ clock_mhz: num(e.target.value) })} /></label>
           <label>DRAM bandwidth (GB/s)<input className="field" type="number" min={0} step="any" value={+gbps.toFixed(4)}
             onChange={(e) => set({ dram: { ...chip.dram, bytes_per_cycle: num(e.target.value) * 1e9 / (chip.clock_mhz * 1e6) } })} /></label>
+          <label>DRAM energy (pJ per byte)<input className="field" type="number" min={0} step="any" value={chip.dram.pj_per_byte ?? 0}
+            onChange={(e) => set({ dram: { ...chip.dram, pj_per_byte: num(e.target.value), energy_from: "" } })} /></label>
+          <label>DRAM energy from<select className="field select" value={chosen("dram", chip.dram.energy_from)} onChange={(e) => dramFrom(e.target.value)}>
+            <option value="">my own number</option>{cat.energies.filter((e) => e.kind === "dram").map((e) => <option key={e.id} value={e.id}>{e.label}</option>)}</select></label>
+          <label>Energy per multiply-add (pJ)<input className="field" type="number" min={0} step="any" value={chip.pj_per_mac ?? 0}
+            onChange={(e) => set({ pj_per_mac: num(e.target.value) })} /></label>
           <label>What stays in the units<select className="field select" value={chip.stationary ?? ""} onChange={(e) => set({ stationary: (e.target.value || null) as Ops | null })}>
             <option value="">nothing</option>{OPS.map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
           {chip.stationary && <label className="si-check"><input type="checkbox" checked={!!chip.stationary_load?.double_buffered}
@@ -132,12 +151,21 @@ export function OwnChipTab() {
             The units hold two copies (the next one loads while this one computes)</label>}
         </div>
         <table className="arch-table cd-bufs">
-          <thead><tr><th>Buffer</th><th>Size (KB)</th><th>Holds (first gets room first)</th></tr></thead>
+          <thead><tr><th>Buffer</th><th>Size (KB)</th><th>Holds (first gets room first)</th><th>pJ per byte read</th><th>pJ per byte written</th><th>Energy from</th></tr></thead>
           <tbody>{chip.buffers.map((b, i) => (
             <tr key={i}><td><input className="field" value={b.name} onChange={(e) => setBuf(i, { name: e.target.value })} aria-label="Buffer name" /></td>
               <td><input className="field" type="number" min={0} step="any" value={+(b.bytes / 1024).toFixed(3)} onChange={(e) => setBuf(i, { bytes: num(e.target.value) * 1024 })} aria-label="Size in KB" /></td>
-              <td>{b.holds.map((h) => OPS.find(([k]) => k === h)?.[1]).join(", ")}</td></tr>))}</tbody>
+              <td>{b.holds.map((h) => OPS.find(([k]) => k === h)?.[1]).join(", ")}</td>
+              <td><input className="field" type="number" min={0} step="any" value={b.pj_per_byte ?? 0} aria-label="pJ per byte read"
+                onChange={(e) => setBuf(i, { pj_per_byte: num(e.target.value), energy_from: "" })} /></td>
+              <td><input className="field" type="number" min={0} step="any" value={b.pj_per_byte_write ?? b.pj_per_byte ?? 0} aria-label="pJ per byte written"
+                onChange={(e) => setBuf(i, { pj_per_byte_write: num(e.target.value), energy_from: "" })} /></td>
+              <td><select className="field select" value={chosen("sram", b.energy_from)} onChange={(e) => sramFrom(i, e.target.value)} aria-label="Energy from">
+                <option value="">my own numbers</option>{cat.energies.filter((e) => e.kind === "sram").map((e) => <option key={e.id} value={e.id}>{e.label}</option>)}</select></td></tr>))}</tbody>
         </table>
+        {[...chip.buffers.map((b) => b.energy_from), chip.dram.energy_from].some(Boolean) && <ul className="row-sub cd-sources">
+          {chip.buffers.filter((b) => b.energy_from).map((b, i) => <li key={i}>{b.name}: {b.energy_from}</li>)}
+          {chip.dram.energy_from && <li>DRAM: {chip.dram.energy_from}</li>}</ul>}
         <details>
           <summary className="row-sub">The full description (networks, scratch pads, pipeline, energies)</summary>
           <textarea className="field ac-code cd-json" rows={18} spellCheck={false} value={text} onChange={(e) => fromText(e.target.value)} aria-label="Chip description (JSON)" />
@@ -179,6 +207,11 @@ export function OwnChipTab() {
             <div><b>{si(res.dram_bytes, "B")}</b><span>DRAM traffic{res.energy_j != null ? ` · ${si(res.energy_j, "J")}` : ""}</span></div>
           </div>
           <Breakdown b={res.breakdown} cats={cat.categories} />
+          {res.energy_parts_j && res.energy_j ? <table className="arch-table">
+            <thead><tr><th>Energy</th><th>Joules</th><th>Share</th></tr></thead>
+            <tbody>{Object.entries(res.energy_parts_j).map(([k, v]) => (
+              <tr key={k}><td>{k === "macs" ? "multiply-adds" : k}</td><td>{si(v, "J")}</td><td>{pct(v / res.energy_j!)}</td></tr>))}</tbody>
+          </table> : null}
           <div className="ac-scroll"><table className="arch-table">
             <thead><tr><th>Layer</th><th>Multiply-adds</th><th>Time</th><th>Of peak</th><th>Units used</th><th>Bottleneck</th><th>DRAM</th></tr></thead>
             <tbody>{res.layers.map((L, i) => (

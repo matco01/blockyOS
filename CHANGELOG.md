@@ -7,6 +7,21 @@ with each release. Results are only comparable within one protocol version.
 ## [Unreleased]
 
 ### Added
+- **The sky130 process checked against real silicon** ("vs. real chips" tab, `/api/repro/sky130`, CSV). Transistors:
+  the kit's models in Blocky's ngspice against the limits SkyWater tests every production lot to (e-test). Drive
+  current is inside the wafer limits for all 6 devices, the SRAM bitcell's own transistors included (3.5 to 7.7 % above
+  nominal); threshold voltage is inside for 11 of 15 by both usual extraction methods, outside for none by both, and
+  the other 4 depend on the method (SkyWater doesn't give its own, so both are shown). SRAM data retention: the 1 KB
+  macro's bitcell, a Monte Carlo over SkyWater's mismatch statistics, tested as the OpenRAM OR1 test chip was (ISCAS
+  2023: random data, the supply dipped and restored, read back). At 85 C it agrees: no simulated cell of 400 loses its
+  bit above the chip's first error (410 mV), and the extrapolated first error is 427-435 mV. At 0 C it doesn't: a
+  third to a half of the simulated cells lose their bit above 440 mV, where the chip lost none of 8,192. Blocky's
+  sky130 SRAM is too pessimistic at low supply and low temperature; shown as measured, nothing tuned.
+- **Chip designs take their energies from measured memories.** In "Any chip", each buffer's read and write energy
+  per byte can come from a sky130 SRAM macro (measured by Blocky where it has been), the textbook value or your own
+  numbers, and DRAM's from the sourced DRAM types; each operand pays its own buffer's energy, reads and writes at their
+  own rates (before, every buffer was charged the most expensive one's energy, the same for both), and the result
+  shows where the energy went.
 - **Describe any AI chip and run real networks on it.** One model for every dataflow: an array of multiply-add units,
   its buffers, DRAM, the networks between them and what stays in the units, plus a mapping (how each layer is cut into
   steps and spread over the array). Each layer's time, its share of the chip's peak, where the cycles went (idle units,
@@ -210,11 +225,18 @@ with each release. Results are only comparable within one protocol version.
   from the device itself.
 
 ### Fixed
+- **The SRAM macro measurement read the wrong cycles.** Its inputs changed at the clock edge itself instead of half a
+  period before, so each cycle's energy belonged partly to its neighbour: the "deselected" cycle was in fact the
+  first write (hence it looked dearer than a read), and the write energy was mislabelled. The read energy it gave
+  (15.0 pJ) stands (the inputs were steady over both reads). Now: a warm-up cycle (discarded), deselected, a write, a
+  read, a write of the complement (all 32 bits flip), a read of that, deselected; both words checked (0 of 64
+  bits wrong). The 1 KB macro at 1.8 V, 27 C: deselected 5.7 pJ (4.7 and 6.7), write 14.9 pJ, a write flipping all
+  32 bits 21.4 pJ, read 15.3 pJ (15.8 and 14.8); OpenRAM's single estimate for all three is 19.2 pJ.
 - **Whole sky130 SRAM macros simulate in minutes, not hours.** SkyWater's models give every transistor its own copy
   of up to 180 model cards, and ngspice's setup grew with the square of the transistor count: over 25 minutes before
   the 1 KB macro's first time step, and a full measurement estimated at 7-8 hours. Each card is now evaluated once per
-  transistor size (`spiceflat`): setup takes 22 s and the whole measurement 13.4 minutes, the word read back is
-  right in all 32 bits. The circuit is the same (identical waveforms on the kit's devices, up to solver noise that
+  transistor size (`spiceflat`): setup takes 22 s and a measurement 13 to 23 minutes. (`spiceflat` refuses the
+  mismatch corners, where each transistor needs its own random draw.) The circuit is the same (identical waveforms on the kit's devices, up to solver noise that
   shrinks with the tolerance).
 - **Synthesis and 7 nm transistors on a fresh Ubuntu 24.04.** Ubuntu's Yosys (0.33) lacks options the synthesis
   script uses, and its ngspice (42) has no OSDI, which the 7 nm BSIM-CMG models need. The installer now adds Yosys from

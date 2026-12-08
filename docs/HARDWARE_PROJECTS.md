@@ -671,8 +671,12 @@ memory (still textbook values) is now nearly all of it. Measuring 7 nm memory is
   1.21, inside the die 2.24, I/O 0.3), HBM4 6.24 to 6.73 pJ/bit (Olgun et al., arXiv:2610.14244, 2026: a model
   calibrated on real HBM2 chips and validated on H200 HBM3E power within 2.4 %). Every design picks one.
 - **sky130 macros measured** (`backend/app/sramchar.py`): the macro's whole transistor netlist from the process kit
-  in ngspice with SkyWater's models (deselected, a write, two reads; the word read back checked); a measured macro's
+  in ngspice with SkyWater's models (a warm-up, deselected, a write, a read, a write that flips every bit, a read,
+  deselected; both words read back checked); a measured macro's
   read energy replaces OpenRAM's estimate, which stays shown beside it.
+- **sky130 against real silicon** (`backend/app/siliconcheck.py`): the kit's transistors against SkyWater's wafer
+  e-test limits, and the macro's bitcell retention (Monte Carlo over the kit's mismatch) against the OpenRAM OR1 test
+  chip (ISCAS 2023). Retention agrees at 85 C and is far too pessimistic at 0 C (see the CHANGELOG for the numbers).
 
 With 7 nm memories, the memory-centred chip becomes buildable: on the 1.3B-class transformer at batch 1 (HBM2 at
 1 TB/s), near-memory with 2,048 banks of ASAP7 SRAM (weights resident) generates 945 tokens/s at 5.2 mJ per token in

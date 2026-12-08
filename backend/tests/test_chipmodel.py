@@ -109,6 +109,30 @@ def test_partial_sums_that_dont_fit_go_to_dram_and_come_back():
     assert kept["dram_psum_bytes"] == 0 and kept["dram_bytes"]["O"] == 16
 
 
+def test_energy_per_buffer_and_direction():
+    """Each operand pays its own buffer's energy, reads and writes at their own rates; the bytes by direction are the
+    buffer traffic, nothing lost or counted twice."""
+    desc = {"rows": 4, "cols": 4, "stationary": "W", "psum_bits": 32, "pj_per_mac": 0.5,
+            "buffers": [{"name": "w", "bytes": 64, "holds": ["W"], "pj_per_byte": 1.0, "pj_per_byte_write": 3.0},
+                        {"name": "io", "bytes": 1 << 16, "holds": ["I", "O"], "pj_per_byte": 2.0}],
+            "dram": {"bytes_per_cycle": 8, "pj_per_byte": 100.0}}
+    L = {"name": "fc", "N": 8, "C": 32, "K": 16, "bits": {"W": 8, "I": 8, "O": 8}}
+    m = {"loops": [["K", 4], ["C", 4]], "spatial": {"K": 4, "C": 4}}
+    r = cm.run(desc, [L], [m])
+    x = r["layers"][0]
+    rd, wr = x["buffer_read_bytes"], x["buffer_write_bytes"]
+    assert sum(rd.values()) + sum(wr.values()) == pytest.approx(sum(x["buffer_bytes"].values()) + x["buffer_dram_side_bytes"])
+    assert all(rd[o] >= 0 and wr[o] >= 0 for o in "WIO") and wr["W"] == x["dram_bytes"]["W"]  # weights: written from DRAM
+    p = r["energy_parts_j"]
+    assert p["macs"] == pytest.approx(8 * 32 * 16 * 0.5e-12)
+    assert p["w"] == pytest.approx((rd["W"] * 1 + wr["W"] * 3) * 1e-12)
+    assert p["io"] == pytest.approx(sum(rd[o] + wr[o] for o in "IO") * 2e-12)
+    assert p["DRAM"] == pytest.approx(r["dram_bytes"] * 100e-12)
+    assert r["energy_j"] == pytest.approx(sum(p.values()))
+    assert cm.run({k: v for k, v in desc.items() if k != "pj_per_mac"} | {
+        "buffers": [{"name": "w", "bytes": 64, "holds": ["W"]}], "dram": {"bytes_per_cycle": 8}}, [L], [m])["energy_j"] is None
+
+
 def test_templates_and_checks():
     conv = {"name": "c", "N": 1, "K": 64, "C": 32, "P": 14, "Q": 14, "R": 3, "S": 3, "bits": {"W": 16, "I": 16, "O": 16}}
     r = cm.run(cm.preset("eyeriss"), [conv])["layers"][0]          # row-stationary, default parameters
@@ -128,6 +152,8 @@ def test_templates_and_checks():
 def test_api(http_client):
     cat = http_client.get("/api/chip/catalog").json()
     assert {"tpu-v1", "eyeriss"} <= set(cat["presets"]) and "resnet50" in cat["workloads"]
+    kinds = {e["kind"] for e in cat["energies"]}
+    assert kinds == {"sram", "dram"} and all(e["pj_per_byte"] > 0 and e["from"] for e in cat["energies"])
     r = http_client.post("/api/chip/run", json={"chip": cat["presets"]["eyeriss"], "workload": "alexnet"}).json()
     assert len(r["layers"]) == 5 and 0 < r["utilization"] < 1
     assert http_client.post("/api/chip/run.csv", json={"chip": cat["presets"]["tpu-v1"], "workload": "mlp0"}).text.startswith("layer,")

@@ -154,8 +154,10 @@ def chip(d: dict) -> dict:
         if not holds or not set(holds) <= set(OPS) or held & set(holds) or len(set(holds)) != len(holds):
             raise ValueError("Each buffer holds one or more of W, I, O, and each operand is in one buffer at most")
         held |= set(holds)
+        rd = _num(b, "pj_per_byte", 0, 1e6, 0)
         c["buffers"].append({"name": str(b.get("name") or "buffer")[:60], "bytes": _num(b, "bytes", 0, 1e13), "holds": holds,
-                             "pj_per_byte": _num(b, "pj_per_byte", 0, 1e6, 0)})
+                             "pj_per_byte": rd, "pj_per_byte_write": _num(b, "pj_per_byte_write", 0, 1e6, rd),
+                             "energy_from": str(b.get("energy_from") or "")[:200]})
     dram = d.get("dram") or {}
     ov = dram.get("overlap", list(OPS))
     if not set(ov) <= set(OPS):
@@ -369,6 +371,9 @@ def run_layer(c: dict, L: dict, mp: dict, overlap_all: bool = False) -> dict:
     dram_psum = 0.0
     sram = {"W": 0.0, "I": 0.0, "O": 0.0}
     sram_fill = 0.0
+    # Buffer bytes by direction (the energy of a read and a write differ): from the array's side and DRAM's.
+    rd = {op: 0.0 for op in OPS}
+    wr = {op: 0.0 for op in OPS}
     steps = 0
     temporal_sum = 0
     stall_sum = 0
@@ -445,11 +450,20 @@ def run_layer(c: dict, L: dict, mp: dict, overlap_all: bool = False) -> dict:
         # Buffer traffic on the array's side (each value read once per step, multicast), and from DRAM.
         for op in ("W", "I"):
             sram[op] += footprint(op, tile, stride) * bpv[op]
+            rd[op] += footprint(op, tile, stride) * bpv[op]
         if st == "O":
-            sram["O"] += fo * bpv["O"] if last else fo * psum_b * (1 if first else 2)
+            o_b = fo * bpv["O"] if last else fo * psum_b * (1 if first else 2)
+            wr["O"] += o_b if (last or first) else o_b / 2       # drained into the buffer (and read back if not first)
+            rd["O"] += 0 if (last or first) else o_b / 2
         else:
-            sram["O"] += fo * psum_b * (1 if first else 2)
+            o_b = fo * psum_b * (1 if first else 2)
+            wr["O"] += fo * psum_b                                 # partial sums written; read back unless the first
+            rd["O"] += o_b - fo * psum_b
+        sram["O"] += o_b
         sram_fill += sum(load.values()) + sum(store.values())
+        for op in OPS:                                             # DRAM loads are written into the buffer, stores read
+            wr[op] += load[op]
+            rd[op] += store[op]
         # DRAM: overlapped traffic loads while the previous step computes (stores leave while the next one does).
         lo = sum(v for op, v in load.items() if op in overlap)
         so = sum(v for op, v in store.items() if op in overlap)
@@ -476,7 +490,8 @@ def run_layer(c: dict, L: dict, mp: dict, overlap_all: bool = False) -> dict:
             "compute_cycles": compute_sum, "stall_cycles": stall_sum, "streaming_cycles": temporal_sum,
             "active_pes": math.prod(sp.values()), "utilization": total_macs / (pes * cycles) if cycles else 0.0,
             "breakdown": cat, "dram_bytes": dram, "dram_psum_bytes": dram_psum, "buffer_bytes": sram,
-            "buffer_dram_side_bytes": sram_fill, "buffer_peak_bytes": alloc_peak, "mapping": mp}
+            "buffer_dram_side_bytes": sram_fill, "buffer_read_bytes": rd, "buffer_write_bytes": wr,
+            "buffer_peak_bytes": alloc_peak, "mapping": mp}
 
 
 def between_layers(c: dict, L: dict) -> int:
@@ -490,13 +505,24 @@ def bottleneck(cat: dict) -> str:
     return "compute-bound" if k == "macs" else CATEGORIES[k]
 
 
-def energy_j(c: dict, r: dict) -> float | None:
-    """Energy if the description gives per-access energies: multiply-adds, buffer bytes (both sides), DRAM bytes."""
-    if not (c["pj_per_mac"] or c["dram"]["pj_per_byte"] or any(b["pj_per_byte"] for b in c["buffers"])):
+def energy_parts(c: dict, r: dict) -> dict | None:
+    """Energy in joules if the description gives per-access energies: the multiply-adds, each buffer (the bytes read
+    from and written to it, from both sides, at its own read and write energy) and DRAM. Not counted: the units'
+    scratch pads, the networks' wires, the clock and leakage."""
+    if not (c["pj_per_mac"] or c["dram"]["pj_per_byte"] or any(b["pj_per_byte"] or b["pj_per_byte_write"] for b in c["buffers"])):
         return None
-    pj_buf = max((b["pj_per_byte"] for b in c["buffers"]), default=0.0)
-    return (r["macs"] * c["pj_per_mac"] + (sum(r["buffer_bytes"].values()) + r["buffer_dram_side_bytes"]) * pj_buf
-            + sum(r["dram_bytes"].values()) * c["dram"]["pj_per_byte"]) * 1e-12
+    parts = {"macs": r["macs"] * c["pj_per_mac"] * 1e-12}
+    for b in c["buffers"]:
+        parts[b["name"]] = parts.get(b["name"], 0.0) + sum(
+            r["buffer_read_bytes"][op] * b["pj_per_byte"] + r["buffer_write_bytes"][op] * b["pj_per_byte_write"]
+            for op in b["holds"]) * 1e-12
+    parts["DRAM"] = sum(r["dram_bytes"].values()) * c["dram"]["pj_per_byte"] * 1e-12
+    return parts
+
+
+def energy_j(c: dict, r: dict) -> float | None:
+    p = energy_parts(c, r)
+    return None if p is None else sum(p.values())
 
 
 def run(chip_desc: dict, layers: list, mappings: list | None = None) -> dict:
@@ -522,7 +548,8 @@ def run(chip_desc: dict, layers: list, mappings: list | None = None) -> dict:
         r["utilization"] = r["macs"] / (c["rows"] * c["cols"] * r["cycles"])
         r["time_s"] = r["cycles"] / c["clock_hz"]
         r["bottleneck"] = bottleneck(r["breakdown"])
-        r["energy_j"] = energy_j(c, r)
+        r["energy_parts_j"] = energy_parts(c, r)
+        r["energy_j"] = None if r["energy_parts_j"] is None else sum(r["energy_parts_j"].values())
         r["gemm_view"] = L2 is not L     # a convolution run as a matrix multiply (im2col)
         for k, v in r["breakdown"].items():
             tot[k] += v
@@ -530,13 +557,20 @@ def run(chip_desc: dict, layers: list, mappings: list | None = None) -> dict:
     cycles = sum(r["cycles"] for r in rows)
     total_macs = sum(r["macs"] for r in rows)
     es = [r["energy_j"] for r in rows]
+    eparts = None
+    if None not in es:
+        eparts = {}
+        for r in rows:
+            for k, v in r["energy_parts_j"].items():
+                eparts[k] = eparts.get(k, 0.0) + v
     return {"chip": c, "layers": rows, "cycles": cycles, "time_s": cycles / c["clock_hz"], "macs": total_macs,
             "peak_macs_per_s": peak_macs_per_s(c), "macs_per_s": total_macs / (cycles / c["clock_hz"]),
             "utilization": total_macs / (c["rows"] * c["cols"] * cycles), "breakdown": tot, "bottleneck": bottleneck(tot),
             "dram_bytes": sum(sum(r["dram_bytes"].values()) for r in rows),
-            "energy_j": None if None in es else sum(es), "categories": CATEGORIES, "method": __doc__.split("\n\n")[0],
+            "energy_j": None if None in es else sum(es), "energy_parts_j": eparts, "categories": CATEGORIES, "method": __doc__.split("\n\n")[0],
             "not_modeled": "control and configuration time, compression, sparsity (zeros are multiplied too), bank "
-                           "conflicts, DRAM latency and refresh; energy only from the per-access energies given."}
+                           "conflicts, DRAM latency and refresh; energy only from the per-access energies given (the units' "
+                           "scratch pads, wires, clock and leakage not counted)."}
 
 
 def csv_of(result: dict) -> str:

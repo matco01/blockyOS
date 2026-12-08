@@ -185,6 +185,26 @@ def memory(capacity_bytes: float, width_bits: int = 32, source: str = "openram",
             "access_s": None, "about": SOURCES["textbook"]}
 
 
+def energy_options() -> list[dict]:
+    """Energies a chip description's buffers and DRAM can take, per byte, each with where it comes from."""
+    out = []
+    for m in macros().values():
+        if not m["access_pj"]:
+            continue
+        b = m["width_bits"] / 8
+        o = {"id": m["name"], "kind": "sram", "label": f"{m['name']} ({m['bytes'] // 1024} KB macro, sky130)",
+             "pj_per_byte": m["access_pj"] / b, "from": m["energy_from"]}
+        if m.get("write_pj"):
+            o["pj_per_byte_write"] = m["write_pj"] / b
+        out.append(o)
+    out.append({"id": "textbook-sram", "kind": "sram", "label": "SRAM, textbook (Horowitz, 45 nm era)",
+                "pj_per_byte": TEXTBOOK_SRAM_PJ_PER_BYTE, "from": "textbook (illustrative)"})
+    for k, d in DRAM_TYPES.items():
+        out.append({"id": k, "kind": "dram", "label": d["label"], "pj_per_byte": d["pj_per_bit"] * 8,
+                    "from": f"{d['kind']}: {d['source']}"})
+    return out
+
+
 def catalog() -> dict:
     """What the memory sources give, side by side, per process (the page's memory table)."""
     from . import finfet

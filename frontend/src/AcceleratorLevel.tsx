@@ -9,6 +9,7 @@ import { useContext, useEffect, useState } from "react";
 import { Check, Cpu, Download, Loader2, Play, Plus, Trash2 } from "lucide-react";
 import { api, ArchPresets } from "./api";
 import { EyerissRepro, OwnChipTab } from "./ChipDesigner";
+import { Sky130Check } from "./SiliconCheck";
 import { si } from "./ArchLevel";
 import { LayoutCanvas, Layout } from "./LayoutLevel";
 import { ProcessSelect, PROCESS_NOTE } from "./processpick";
@@ -612,6 +613,7 @@ function RealChipsTab() {
         <dt>Source</dt><dd>{r.source}</dd>
       </dl>
       <EyerissRepro />
+      <Sky130Check />
     </section>
   );
 }

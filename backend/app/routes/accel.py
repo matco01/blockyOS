@@ -2,7 +2,7 @@
 built for real, scaled to a full chip, and compared with a GPU-like vector core and an imprinted network."""
 from fastapi import APIRouter, HTTPException, Response
 
-from .. import accel, chipmodel, repro
+from .. import accel, chipmodel, repro, siliconcheck
 from .common import _bad
 
 router = APIRouter()
@@ -163,11 +163,46 @@ def repro_eyeriss_csv():
                     headers={"Content-Disposition": 'attachment; filename="blocky-repro-eyeriss.csv"'})
 
 
+@router.get("/api/repro/sky130")
+def repro_sky130():
+    """The sky130 process checked against measured silicon: the kit's transistors against SkyWater's e-test limits, and
+    the SRAM bitcell's data retention against the OpenRAM OR1 test chip (cached results; POST .../run measures)."""
+    return siliconcheck.report()
+
+
+@router.post("/api/repro/sky130/run")
+def repro_sky130_run():
+    """Measures whichever sky130 checks haven't been measured, in the background (a few minutes)."""
+    try:
+        return {"started": siliconcheck.start()}
+    except ValueError as e:
+        _bad(e)
+
+
+@router.get("/api/repro/sky130-transistors.csv")
+def repro_sky130_csv():
+    if not siliconcheck.report()["transistors"]:
+        raise HTTPException(404, "Not measured yet")
+    return Response(siliconcheck.transistors_csv(), media_type="text/csv",
+                    headers={"Content-Disposition": 'attachment; filename="blocky-sky130-etest.csv"'})
+
+
+@router.get("/api/repro/sky130-retention.csv")
+def repro_sky130_retention_csv():
+    if not siliconcheck.report()["retention"]:
+        raise HTTPException(404, "Not measured yet")
+    return Response(siliconcheck.retention_csv(), media_type="text/csv",
+                    headers={"Content-Disposition": 'attachment; filename="blocky-sky130-retention.csv"'})
+
+
 @router.get("/api/chip/catalog")
 def chip_catalog():
     """For describing a chip of your own: the published chips as complete descriptions, the mapping templates, the
-    standard workloads (with their layers), the dimensions and the categories cycles are split into."""
+    standard workloads (with their layers), the dimensions, the categories cycles are split into, and the per-byte
+    energies buffers and DRAM can take (measured sky130 macros where Blocky has measured them), with their sources."""
+    from .. import memlib
     return {"presets": chipmodel.PRESETS, "templates": chipmodel.TEMPLATES, "dims": chipmodel.DIM_NAMES,
+            "energies": memlib.energy_options(),
             "operands": chipmodel.OP_NAMES, "categories": chipmodel.CATEGORIES,
             "workloads": {k: {"label": v[0], "batch": v[2]} for k, v in chipmodel.WORKLOADS.items()},
             "limits": {"steps_per_run": chipmodel.MAX_RUN_STEPS, "layers": chipmodel.MAX_LAYERS},

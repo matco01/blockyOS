@@ -166,7 +166,10 @@ def _bins(models: list[str], L: float, W: float) -> list[str]:
 
 def hoist(netlist: str, lib: Path, corner: str = "tt") -> tuple[str, dict]:
     """The netlist with every sky130 transistor wrapper replaced by a transistor line and shared model cards; the
-    cards to put at the top level come first. Also returns counts for the record."""
+    cards to put at the top level come first. Also returns counts for the record. Not for the mismatch corners
+    (`*_mm`): there each transistor draws its own random parameters, and shared cards would give them all one draw."""
+    if corner.lower().endswith("_mm"):
+        raise ValueError("Mismatch corners need each transistor's own model cards: run them without hoisting")
     lines = _join(netlist)
     inst = []
     for i, ln in enumerate(lines):

@@ -402,4 +402,13 @@ span.arch-ok::before, span.arch-bad::before { content: none; }
 .cd-bd rect:hover { opacity: 0.85; }
 .cd-json { width: 100%; resize: vertical; }
 .cd-bufs input.field { width: 100%; }
+.cd-bufs select.field { width: 100%; min-width: 9rem; }
+.cd-sources { margin: 0.25rem 0 0.5rem; padding-left: 1.1rem; }
 .cd-bn { font-size: 17px !important; line-height: 1.25; }
+
+/* The sky130 silicon check: an e-test window per row (limits as a bar, nominal as a tick, Blocky as dots). */
+.sc-win { width: 160px; height: 18px; display: block; }
+.sc-range { stroke: var(--text-3); stroke-width: 4; stroke-linecap: round; opacity: 0.45; }
+.sc-nom { stroke: var(--text-2); stroke-width: 1.5; }
+.sc-in { fill: var(--accent); stroke: var(--surface); stroke-width: 1.5; }
+.sc-out { fill: var(--surface); stroke: var(--danger); stroke-width: 2; }
