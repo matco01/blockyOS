@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { AlertCircle, ArrowUp, Bot, Check, ChevronRight, Cloud, Loader2, Lock, Plus, Square, Trash2, Wrench, X } from "lucide-react";
+import { AlertCircle, ArrowUp, Check, ChevronRight, Cloud, Loader2, Lock, Plus, Square, Trash2, Wrench, X } from "lucide-react";
 import { AgentItem, AgentSession, AgentStatus, api, streamAgent } from "./api";
 import { Markdown } from "./Chat";
 
@@ -117,7 +117,7 @@ export default function AgentPage() {
     <div className="page ag-page">
       <div className="ag-wrap">
         <aside className="ag-side">
-          <button className="btn small" onClick={() => setSid(null)}><Plus size={14} /> New task</button>
+          <button className="btn small ghost" onClick={() => setSid(null)}><Plus size={14} /> New task</button>
           {sessions.map((s) => (
             <div key={s.id} className={`ag-sess ${sid === s.id ? "on" : ""}`} onClick={() => setSid(s.id)}>
               {s.provider === "claude" ? <Cloud size={13} /> : <Lock size={13} />}<span>{s.title}</span>
@@ -128,7 +128,7 @@ export default function AgentPage() {
         <main className="ag-main">
           {sid == null && items.length === 0 ? (
             <div className="ag-empty">
-              <div className="ag-hero"><Bot size={30} /><h1>Research agent</h1>
+              <div className="ag-hero"><h1 className="page-title">Research agent</h1>
                 <p>Give it a research task. It uses the whole lab (experiments, sweeps, weight variants, layer scans, engines, device presets, the technique playground) and writes and runs Python, and you watch every step. Code only runs after you allow it.</p></div>
               <div className="segmented ag-brain">
                 <button className={provider === "local" ? "on" : ""} onClick={() => setProvider("local")}><Lock size={13} /> Local model · private</button>
@@ -137,7 +137,7 @@ export default function AgentPage() {
               </div>
               <div className="row-sub ag-brain-note">{provider === "claude"
                 ? "Claude is much better at long research tasks. Your messages and the tool results (experiment data, code output) are sent to Anthropic with your API key."
-                : <>Runs on this device's chat model: nothing leaves the device, but small models make more mistakes on long tasks.{!status?.claude && <> For Claude, add an API key in <a href="#/settings">Settings → AI agent</a>.</>}</>}</div>
+                : <>Runs on this device's chat model: nothing leaves the device, but small models make more mistakes on long tasks.{!status?.claude && <> For Claude, add an API key in <a href="#/settings?tab=assistants">Settings → AI agent</a>.</>}</>}</div>
               <div className="ag-suggest">{SUGGESTIONS.map((s) => <button key={s} onClick={() => send(s)}>{s}</button>)}</div>
             </div>
           ) : (

@@ -62,7 +62,7 @@ const FEATURES: { group: string; intro: string; items: Feature[] }[] = [
         can: ["llama.cpp: build any version (upstream, a branch, a commit, your own fork) and compare it with the installed one",
           "vLLM, SGLang and TensorRT-LLM: run original Hugging Face checkpoints on the same tests (vLLM needs an RTX 20-series or newer GPU)",
           "Several machines: llama.cpp RPC workers (another Blocky lends its GPU) or vLLM pipeline stages over Ray",
-          "Full training in Internals: every weight or from scratch, on one GPU, several (FSDP) or several machines",
+          "Full training in Train & inspect: every weight or from scratch, on one GPU, several (FSDP) or several machines",
           "Several GPUs: GPU count, llama.cpp layer or row (tensor-parallel) split, tensor-parallel size for vLLM and SGLang",
           "Serving speed is measured the same way for every engine, so frameworks compare fairly",
           "Optional GPU kernel profile: time per operation (matrix multiply, attention, …) from an Nsight trace",
@@ -72,15 +72,15 @@ const FEATURES: { group: string; intro: string; items: Feature[] }[] = [
         what: "Measure how a model would run on a cheaper device before buying one.",
         can: ["Presets: single-board computer, mini PC, laptop without a GPU, 4 GB and 6 GB GPUs", "CPU only (no GPU at all), fewer cores (pinned), RAM and VRAM limits: a run that wouldn't fit fails",
           "Projected decode speed at the target's memory bandwidth, because speed itself can't be simulated", "Mix freely with any other setting, or sweep across presets"] },
-      { icon: Network, title: "Remote devices", hash: "#/settings", tag: "Settings → Remote access & devices · Experiments → Run on another device",
+      { icon: Network, title: "Remote devices", hash: "#/settings?tab=devices", tag: "Settings → Remote access & devices · Experiments → Run on another device",
         what: "One Blocky drives others, e.g. a few cheap boxes, and collects their results in one experiment.",
         can: ["Pick setups and profile them on another device with the same protocol", "Results come back labeled with that device's hardware, next to your runs",
           "Every Blocky is local-only until its owner turns on remote access (token required)", "Over untrusted networks, connect through an SSH tunnel instead"] },
-      { icon: PlugZap, title: "Energy & cost", hash: "#/settings", tag: "Every run · set up in Settings",
+      { icon: PlugZap, title: "Energy & cost", hash: "#/settings?tab=gpu", tag: "Every run · set up in Settings → GPU and energy",
         what: "Energy per token and what running a model costs.",
         can: ["Dedicated measurement: idle power with the model loaded, then ~15 s of sustained generation", "Energy per token, gross and above idle, tokens per watt-hour",
           "Sources: a wall-power smart plug (Shelly, Tasmota, any JSON URL), else GPU and CPU sensors", "With prices set: electricity per 1M tokens, speed per device price"] },
-      { icon: Microscope, title: "Internals", hash: "#/internals", what: "The PyTorch side: look inside a model and fine-tune it.",
+      { icon: Microscope, title: "Train & inspect", hash: "#/internals", what: "The PyTorch side: look inside a model and fine-tune it.",
         can: ["Download original Hugging Face weights", "Activations: signal size per layer and token, how much each layer changes it, attention spread",
           "Logit lens: what the model would answer after each layer", "Layer knockout: skip one layer at a time and see how the answer changes",
           "GPU time per layer, split into attention and feed-forward, for prefill and decode",
@@ -90,7 +90,7 @@ const FEATURES: { group: string; intro: string; items: Feature[] }[] = [
       { icon: BookOpen, title: "Notebooks", hash: "#/notebooks", what: "JupyterLab on the box and a Python client for everything above.",
         can: ["Every result as a pandas table", "Queue runs, sweeps, weight builds, scans and engine builds from code",
           "Send experiments to MLflow or Weights & Biases (local / offline by default)", "REST API reference at /docs"] },
-      { icon: LayoutDashboard, title: "Overview", hash: "#/home", what: "Live dashboard of the box: model, speed, memory, recent activity.", can: ["What's loaded and how fast it is", "GPU and RAM use at a glance"] },
+      { icon: LayoutDashboard, title: "Device overview", hash: "#/home", what: "Live dashboard of the box: model, speed, memory, recent activity.", can: ["What's loaded and how fast it is", "GPU and RAM use at a glance"] },
     ],
   },
   {
@@ -113,8 +113,8 @@ const FEATURES: { group: string; intro: string; items: Feature[] }[] = [
       { icon: MessageSquare, title: "Chat", hash: "#/chat", what: "Private chat with the loaded model; nothing leaves this machine.",
         can: ["Thinking on/off and a thinking budget", "Inspector: sampling settings, live speed, context meter", "Confidence view: per-word probability and the alternatives", "Search old chats, export as Markdown"] },
       { icon: Brain, title: "Memory", hash: "#/memory", what: "Facts Blocky remembers about you across chats.", can: ["See, edit and delete memories", "Memories are added after each reply"] },
-      { icon: Activity, title: "System", hash: "#/system", what: "Live CPU, GPU, RAM, VRAM and the model server's log.", can: ["Spot memory pressure or errors", "Filter the server log"] },
-      { icon: SettingsIcon, title: "Settings", hash: "#/settings", what: "Look and feel, energy prices and meters, AI assistants.", can: ["Light / dark theme, accent color", "Guided / Researcher workspace (bottom-left switch); all tools remain accessible", "Wall-power meter and prices for energy and cost", "How to connect an AI assistant (MCP)"] },
+      { icon: Activity, title: "Hardware & logs", hash: "#/system", what: "Live CPU, GPU, RAM, VRAM and the model server's log.", can: ["Spot memory pressure or errors", "Filter the server log"] },
+      { icon: SettingsIcon, title: "Settings", hash: "#/settings", what: "Look and feel, energy prices and meters, AI assistants.", can: ["Light / dark theme, accent color", "Guided / Researcher detail (switch at the bottom left); every tool stays available in both", "Wall-power meter and prices for energy and cost", "How to connect an AI assistant (MCP)"] },
     ],
   },
 ];
@@ -200,7 +200,6 @@ export default function GuidePage() {
     <div className="page">
       <div className="page-inner wide gd">
         <div className="gd-hero">
-          <div className="gd-kicker">Guide</div>
           <h1 className="page-title">Everything Blocky does, and how it fits together</h1>
           <p className="page-sub">Blocky is your private local AI and a lab for testing local models on this exact hardware. This page explains every feature, the research workflow that connects them, and how the numbers are made.</p>
           <div className="gd-paths">

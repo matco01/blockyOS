@@ -4,7 +4,7 @@ The hardware lab runs a real model on a simulated chip and measures what the chi
 (this document) covers the chip's **arithmetic**: analog in-memory computing with device physics, and digital number
 formats. Speed, energy and circuits are the later levels ([roadmap](#roadmap-the-rest-of-the-lab)).
 
-In the app: All tools → **Chip Studio** → Chip (the circuit and logic levels are in [CHIP_STUDIO.md](CHIP_STUDIO.md)). API: `/api/hwlab/*`. Simulator: `backend/torch_tools/hwsim.py` (runs in the ML
+In the app: **Chip Studio** → Chip (the circuit and logic levels are in [CHIP_STUDIO.md](CHIP_STUDIO.md)). API: `/api/hwlab/*`. Simulator: `backend/torch_tools/hwsim.py` (runs in the ML
 environment as a PyTorch job: the chat model pauses, GPU safety applies). Chip presets and checks: `backend/app/hwlab.py`.
 
 ## What is simulated

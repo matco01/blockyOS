@@ -4,8 +4,6 @@ import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import "katex/dist/katex.min.css";
-import BlockField from "./BlockField";
-import Logo from "./Logo";
 import ConfidenceView from "./Confidence";
 import { AlertCircle, ArrowUp, Brain, Check, ChevronRight, Copy, Lightbulb, ListChecks, PenLine, ShieldCheck, Sparkles, Square } from "lucide-react";
 import { api, Message, MessageStats, Sampling, streamChat } from "./api";
@@ -54,18 +52,15 @@ function MetaLine({ m, ctx }: { m: Message; ctx: number | null }) {
 }
 
 const SUGGESTIONS = [
-  { icon: ShieldCheck, color: "#7c5cff", title: "How it works", text: "How do you work without the cloud?" },
-  { icon: PenLine, color: "#ff5c9d", title: "Write something", text: "Write a short poem about privacy" },
-  { icon: ListChecks, color: "#ffa94d", title: "Get organized", text: "Help me plan my week" },
-  { icon: Lightbulb, color: "#22d3ee", title: "Learn a thing", text: "Explain quantization like I'm five" },
+  { icon: ShieldCheck, text: "How do you work without the cloud?" },
+  { icon: PenLine, text: "Write a short poem about privacy" },
+  { icon: ListChecks, text: "Help me plan my week" },
+  { icon: Lightbulb, text: "Explain quantization like I'm five" },
 ];
 
-function greeting(): [string, string] {
+function greeting() {
   const h = new Date().getHours();
-  if (h < 5) return ["Up", "late?"];
-  if (h < 12) return ["Good", "morning"];
-  if (h < 18) return ["Good", "afternoon"];
-  return ["Good", "evening"];
+  return h < 5 ? "Up late?" : h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
 }
 
 /** Code block with a language label and a copy button. */
@@ -285,20 +280,12 @@ export default function Chat({ initialId, onCreated, onUpdated, onOpenMemory, sa
     return (
       <div className="chat">
         <div className="welcome">
-          <BlockField />
-          <Logo size={68} animated />
-          <h1>{greeting()[0]} <span className="grad-text">{greeting()[1]}</span></h1>
-          <p>Private AI, running entirely on this computer.</p>
+          <h1>{greeting()}</h1>
+          <p>This chat runs on this computer. Nothing you type leaves it.</p>
           {composer}
           <div className="suggestions">
-            {SUGGESTIONS.map(({ icon: Icon, color, title, text }) => (
-              <button key={text} className="suggestion" style={{ "--c": color } as React.CSSProperties} onClick={() => send(text)}>
-                <span className="s-icon"><Icon /></span>
-                <span>
-                  <span className="s-title">{title}</span>
-                  <span className="s-sub">{text}</span>
-                </span>
-              </button>
+            {SUGGESTIONS.map(({ icon: Icon, text }) => (
+              <button key={text} className="suggestion" onClick={() => send(text)}><Icon aria-hidden /> {text}</button>
             ))}
           </div>
           {error && <div className="error" style={{ marginTop: 16 }}><AlertCircle /> {error}</div>}

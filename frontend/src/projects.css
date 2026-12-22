@@ -1,32 +1,30 @@
 /* Projects: the front door and the inside of a project. Built from the shared tokens (surface, shadows, radii, accent). */
 
-.pj-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; margin-bottom: 12px; }
-.pj-head .flow-toolbar { flex-wrap: nowrap; }
+.pj-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 12px; }
+.pj-head .flow-toolbar { flex-wrap: nowrap; margin: 0; gap: 4px; }
 
 /* New project */
 .pj-new { display: grid; gap: 12px; max-width: 640px; margin-top: 8px; }
 .pj-new h2 { margin: 0; font-size: 18px; }
 .pj-new label { display: grid; gap: 6px; font-size: 13px; font-weight: 500; }
 
-/* Project cards */
-.pj-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 14px; margin-top: 18px; }
-.pj-card, .pj-way, .pj-recipe {
-  font: inherit; color: var(--text); text-align: left; border: 0; cursor: pointer;
-  background: var(--surface); box-shadow: var(--shadow-card); border-radius: var(--r-card);
-  display: flex; flex-direction: column; gap: 6px; padding: 18px; min-width: 0;
-  transition: transform 0.18s var(--ease), box-shadow 0.18s var(--ease);
-}
-.pj-card:hover, button.pj-way:hover, .pj-recipe:hover { transform: translateY(-2px); box-shadow: var(--shadow-float); }
-.pj-card:focus-visible, .pj-way:focus-visible, .pj-recipe:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.pj-card-icon, .pj-way-icon {
-  width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center; margin-bottom: 4px;
-  color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent);
-}
-.pj-card-icon svg, .pj-way-icon svg { width: 18px; height: 18px; }
-.pj-card-name { font-family: var(--font-display); font-size: 17px; font-weight: 600; letter-spacing: -0.01em; }
-.pj-card-goal { font-size: 13px; color: var(--text-2); line-height: 1.45; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.pj-card-meta { font-size: 12.5px; color: var(--text-2); }
-.pj-card-foot { font-size: 11.5px; color: var(--text-3); margin-top: auto; padding-top: 6px; }
+/* The list of projects */
+.pj-list { margin-top: 22px; }
+.pj-row { display: grid; grid-template-columns: 32px minmax(0, 1fr) minmax(0, 300px) 110px 16px; gap: 14px; align-items: center; width: 100%; padding: 13px 16px; text-align: left; font-size: 13px; color: var(--text-2); }
+.pj-row + .pj-row { box-shadow: inset 0 1px 0 var(--hairline); }
+.pj-row:hover { background: var(--hover); }
+.pj-row:focus-visible { outline-offset: -2px; border-radius: var(--r-card); }
+.pj-row > svg:last-child { width: 16px; height: 16px; color: var(--text-3); }
+.pj-row-name { display: block; color: var(--text); font-size: 14px; font-weight: 600; }
+.pj-row > span { min-width: 0; }
+.pj-row-goal { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pj-row-when { text-align: right; color: var(--text-3); }
+
+/* Choices: ways to begin, things to build */
+.pj-way, .pj-recipe { font: inherit; color: var(--text); text-align: left; border: 0; cursor: pointer; background: var(--surface); box-shadow: var(--shadow-card); border-radius: var(--r-card); display: flex; flex-direction: column; gap: 6px; padding: 16px; min-width: 0; }
+button.pj-way:hover, .pj-recipe:hover { box-shadow: 0 0 0 1px var(--line-strong); background: var(--surface-2); }
+.pj-way-icon { color: var(--text-2); }
+.pj-way-icon svg { width: 18px; height: 18px; display: block; }
 .pj-live { color: var(--accent); font-weight: 600; }
 .pj-nums { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12.5px; color: var(--text-2); }
 .pj-nums b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
@@ -40,9 +38,6 @@
 .pj-move { max-width: 220px; }
 
 /* Inside a project */
-.pj-back { font: inherit; font-size: 13px; color: var(--text-2); background: none; border: 0; padding: 4px 0; margin-bottom: 8px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
-.pj-back:hover { color: var(--text); }
-.pj-back svg { width: 15px; height: 15px; }
 .pj-edit { display: grid; gap: 8px; max-width: 640px; margin-bottom: 14px; }
 .pj-edit-name { font-size: 20px; font-weight: 600; }
 
@@ -58,11 +53,12 @@ div.pj-way { cursor: default; }
 .pj-overview { margin-top: 16px; display: grid; gap: 12px; }
 .pj-overview > .btn { justify-self: start; }
 .pj-next { display: flex; gap: 12px; align-items: flex-start; }
-.pj-next > svg { width: 20px; height: 20px; color: var(--accent); flex: none; margin-top: 2px; }
+.pj-next > svg { width: 18px; height: 18px; color: var(--text-3); flex: none; margin-top: 2px; }
 .pj-next > div { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
 .pj-next b { font-size: 15px; }
 .pj-next span { font-size: 13px; color: var(--text-2); }
 .pj-lines { display: grid; gap: 12px; }
+.pj-line .flow-toolbar, .pj-new .flow-toolbar { margin: 0; gap: 8px; }
 .pj-line { display: flex; flex-direction: column; gap: 10px; }
 .pj-line-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
 .pj-line-body { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
@@ -72,7 +68,7 @@ div.pj-way { cursor: default; }
 .pj-recipes { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; margin: 16px 0; }
 .pj-recipe { padding: 14px; gap: 4px; outline: 2px solid transparent; }
 .pj-recipe.on { outline: 2px solid var(--accent); }
-.pj-recipe svg { width: 18px; height: 18px; color: var(--accent); margin-bottom: 4px; }
+.pj-recipe svg { width: 18px; height: 18px; color: var(--text-2); margin-bottom: 4px; }
 .pj-recipe b { font-size: 14px; }
 .pj-recipe span { font-size: 12.5px; color: var(--text-2); line-height: 1.4; }
 .pj-inline { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; font-size: 13px; }
@@ -80,21 +76,17 @@ div.pj-way { cursor: default; }
 .pj-empty { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 8px; margin-top: 16px; }
 .pj-empty > svg { width: 28px; height: 28px; color: var(--text-3); }
 .pj-empty p { margin: 0; color: var(--text-2); font-size: 13.5px; max-width: 460px; }
-.pj-hint { font-size: 13px; padding: 10px 14px; border-radius: 12px; background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.pj-hint { font-size: 13px; padding: 10px 14px; border-radius: var(--r-card); background: color-mix(in srgb, var(--accent) 10%, transparent); }
 button.link { font: inherit; color: var(--accent); background: none; border: 0; padding: 0; text-decoration: underline; cursor: pointer; }
 
 .pj-ship { margin-top: 16px; display: grid; gap: 12px; }
 .pj-ship-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 14px; align-items: center; padding: 10px 0; border-top: 1px solid var(--hairline); font-size: 13.5px; }
 
-/* Sidebar */
-.side-primary { margin-top: 6px; }
-.all-tools > summary { cursor: pointer; list-style: none; display: flex; align-items: center; gap: 6px; }
-.all-tools > summary::-webkit-details-marker { display: none; }
-.all-tools > summary svg { width: 13px; height: 13px; }
-
 @media (max-width: 700px) {
   .pj-head { flex-direction: column; align-items: flex-start; }
   .pj-ship-row { grid-template-columns: 1fr; }
+  .pj-row { grid-template-columns: 32px minmax(0, 1fr) 16px; }
+  .pj-row-when, .pj-row-what { display: none; }
 }
 
 /* Uploads */
@@ -129,10 +121,10 @@ button.link { font: inherit; color: var(--accent); background: none; border: 0; 
 .env-state.installing { background: color-mix(in srgb, var(--accent) 15%, transparent); color: var(--text); }
 
 /* GPU safety */
-.gpu-banner { display: flex; align-items: center; gap: 12px; margin: 10px 16px 0; padding: 12px 16px; border-radius: 14px;
-  background: color-mix(in srgb, var(--warning, #f5a524) 16%, var(--surface)); box-shadow: var(--shadow-card); }
-.gpu-banner > svg { width: 20px; height: 20px; flex: none; color: var(--warning, #f5a524); }
-.gpu-banner > div { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; font-size: 13px; }
+.gpu-banner { display: flex; align-items: center; gap: 12px; padding: 8px 14px 8px var(--gutter); border-bottom: 1px solid var(--hairline); background: color-mix(in srgb, var(--b3) 14%, var(--surface)); font-size: 13px; }
+.gpu-banner > svg { width: 16px; height: 16px; flex: none; color: var(--warning); }
+.gpu-banner > div { flex: 1; min-width: 0; }
+.gpu-banner b { font-weight: 600; }
 .gpu-banner span { color: var(--text-2); }
 .gpu-safety { display: grid; gap: 10px; }
 .gpu-safety-head { display: flex; align-items: center; gap: 12px; }
@@ -157,7 +149,7 @@ button.link { font: inherit; color: var(--accent); background: none; border: 0; 
 .pj-ship-row .flow-toolbar { flex-wrap: wrap; justify-content: flex-end; }
 
 /* Standard settings and reference values */
-.tp-preset { display: flex; gap: 12px; align-items: center; padding: 12px 14px; margin-bottom: 10px; border-radius: 12px;
+.tp-preset { display: flex; gap: 12px; align-items: center; padding: 12px 14px; margin-bottom: 10px; border-radius: var(--r-card);
   background: color-mix(in srgb, var(--accent) 8%, transparent); }
 .tp-preset > div { display: flex; flex-direction: column; gap: 3px; flex: 1; }
 .ref-form { margin-top: 8px; }
@@ -166,10 +158,6 @@ button.link { font: inherit; color: var(--accent); background: none; border: 0; 
 .ref-source { grid-column: 1 / -1; }
 
 /* UX review fixes */
-.all-tools > summary::after { content: "›"; margin-left: auto; font-size: 15px; line-height: 1; transition: transform 0.2s var(--ease); }
-.all-tools[open] > summary::after { transform: rotate(90deg); }
-.all-tools > summary:hover { color: var(--text); }
-.all-tools-count { font-size: 10.5px; font-weight: 600; padding: 0 6px; border-radius: 99px; background: var(--surface-2); color: var(--text-3); letter-spacing: 0; }
 .xfailed-group { margin: 10px 0; font-size: 13px; }
 .xfailed-group > summary { cursor: pointer; display: flex; align-items: center; gap: 6px; color: var(--text-2); }
 .xfailed-group > summary svg { color: var(--warning, #f5a524); flex: none; }

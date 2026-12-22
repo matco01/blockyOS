@@ -6,6 +6,18 @@ with each release. Results are only comparable within one protocol version.
 
 ## [Unreleased]
 
+### Changed
+- **The app is reorganized and redesigned.** Every page now has a visible place: the sidebar shows nine sections
+  (Projects, Chat, Models, Evaluate, Develop, Chip Studio, Device, Settings, Guide) and a section's pages are tabs in the
+  top bar, instead of eleven tools folded under "All tools". Ctrl/⌘ + K goes to any page, project or chat. All pages
+  share one width, header and set of controls. The Models page groups the versions of a model, Settings is split
+  into tabs (`#/settings?tab=gpu`), "Internals" is now "Train & inspect" and "Develop a method" is "Your code".
+  Existing addresses keep working; an unknown address opens Projects instead of a chat.
+
+### Fixed
+- Back from Speed tests or Arena returned to the wrong page.
+- A new hardware project's canvas opened with the chip partly out of view, and its blocks were grey in automatic dark mode.
+
 ### Added
 - **A frontier-class model in a small flash box: a model and two experiments** (docs/FLASH_BOX.md, data in docs/flashbox/).
   `app/flashbox.py` puts a DeepSeek-V3-shaped model (671B, 37B active) in flash with compute under it: with flash

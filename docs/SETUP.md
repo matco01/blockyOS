@@ -78,12 +78,12 @@ Without an NVIDIA GPU: `docker build --build-arg BASE=ubuntu:24.04 -t blockyos:c
   `sudo ./scripts/install.sh` again (it now builds the RPC server).
 - **vLLM across machines:** start a Ray cluster yourself (`ray start --head` on this machine, `ray start
   --address=<this machine>:6379` on the others, all with the same vLLM version and model path), then set Pipeline stages.
-- **Training across machines:** Internals → Full training → Machines > 1, with this machine's network address. Every
+- **Training across machines:** Develop → Train & inspect → Full training → Machines > 1, with this machine's network address. Every
   machine needs the ML environment and the same checkpoint and data paths; the running job shows the command for the
   others. torchrun opens a port on that address while the job runs.
 
 
-- **PyTorch lab + lm-evaluation-harness** (Internals page, lm-eval tasks in experiments), a few GB:
+- **PyTorch lab + lm-evaluation-harness** (Develop → Train & inspect, lm-eval tasks in experiments), a few GB:
   `bash scripts/setup-ml.sh` (as the `blocky` user; installs into `/opt/blocky/ml-venv`, PyTorch CUDA 12.6 wheels so Pascal GPUs still work)
 - **Notebooks** (JupyterLab on 127.0.0.1:8888 with a token, the `blocky` Python client importable):
   `sudo bash scripts/setup-notebooks.sh`

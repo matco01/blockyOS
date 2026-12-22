@@ -70,8 +70,8 @@ export default function SystemPage({ status }: { status: Status | null }) {
   return (
     <div className="page">
       <div className="page-inner">
-        <h1 className="page-title">System</h1>
-        <p className="page-sub">Live view of this device. Updates every two seconds.</p>
+        <h1 className="page-title">Hardware and logs</h1>
+        <p className="page-sub">What this device is made of and how busy it is, updated every two seconds, with the model server's log below.</p>
 
         <div className="group-label">Model</div>
         <div className="group">
@@ -92,7 +92,7 @@ export default function SystemPage({ status }: { status: Status | null }) {
                   )}
                   <Stat color="#ffa94d" icon={g.power_w != null ? Zap : Thermometer} label={g.power_w != null ? "Power · Temp" : "Temperature"}
                     value={g.power_w != null ? g.power_w.toFixed(0) : `${g.temp_c ?? "–"}`} unit={g.power_w != null ? "W" : "°C"}
-                    sub={g.temp_c != null ? `${g.temp_c}°C` : undefined} />
+                    sub={g.power_w != null && g.temp_c != null ? `${g.temp_c} °C` : undefined} />
                 </div>
               </div>
             ))}

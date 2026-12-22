@@ -33,6 +33,7 @@ def test_canvas_matches_the_preset():
 def test_round_trip_from_design():
     for preset in ("gpu_hbm", "analog_imc", "sram"):
         g = hwcanvas.from_design(preset)
+        assert "view" not in g  # the app then opens with everything in sight
         conv = hwcanvas.to_design(g)
         assert conv["design"], conv["issues"]
         a = archlab.simulate({"model": "mamba2", "design": conv["design"], "context": 1000})

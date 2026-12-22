@@ -153,10 +153,10 @@ export default function ArenaPage({ status }: { status: Status | null }) {
     if (linked) api.arenaGet(linked).then(setCurrent).catch(() => {});
   }, [loadHistory]);
 
-  // Keep a shareable link to the open match.
+  // Keep a shareable link to the open match. On arrival the shell adds the history entry, so Back still works.
   useEffect(() => {
     const want = current ? `#/arena?match=${current.id}` : "#/arena";
-    if (window.location.hash !== want) window.history.replaceState(null, "", want);
+    if (window.location.hash.startsWith("#/arena") && window.location.hash !== want) window.history.replaceState(null, "", want);
   }, [current?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Poll the open match while it runs.

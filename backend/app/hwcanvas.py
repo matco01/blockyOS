@@ -219,7 +219,7 @@ def from_design(design: dict, model="transformer") -> dict:
         wires.append({"from": {"block": "model", "port": port}, "to": {"block": ids[d[key]], "port": "data"}})
     for k, w in enumerate(wires):
         w["id"] = f"w{k}"
-    return {"name": d.get("name", "Design"), "blocks": blocks, "wires": wires, "view": {"x": 120, "y": 360, "k": 0.8}}
+    return {"name": d.get("name", "Design"), "blocks": blocks, "wires": wires}  # no view: the app shows the whole chip
 
 
 def evaluate(graph: dict, context: int = 4096, batch: int = 1) -> dict:

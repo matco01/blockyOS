@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Brain, Plus, Sparkles, Trash2 } from "lucide-react";
+import { Brain, Plus, Trash2 } from "lucide-react";
 import { api, Memory, Settings } from "./api";
 
 function MemoryRow({ m, onChange }: { m: Memory; onChange: () => void }) {
@@ -72,7 +72,6 @@ export default function MemoryPage() {
         <div className="group-label">Learning</div>
         <div className="group">
           <label className="row">
-            <span className="row-icon" style={{ background: "linear-gradient(180deg,#bf8cff,#8b5cf6)" }}><Sparkles /></span>
             <div className="row-main">
               <div>Learn from conversations</div>
               <div className="row-sub">Remember lasting facts and preferences you share. When off, Blocky neither learns nor uses memories.</div>
@@ -112,7 +111,7 @@ export default function MemoryPage() {
         </div>
 
         {memories && memories.length > 0 && (
-          <div style={{ marginTop: 18, textAlign: "center" }}>
+          <div style={{ marginTop: 14 }}>
             <button
               className="btn plain"
               onClick={async () => {

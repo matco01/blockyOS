@@ -172,7 +172,7 @@ export default function Inspector({ sampling, setSampling, systemPrompt, setSyst
         ))}
         <div className="row-sub" style={{ marginTop: 6 }}>
           Empty = the model's recommended settings{last?.sampling_recommended ? ` (now: ${Object.entries(last.sampling_recommended).map(([k, v]) => `${k} ${v}`).join(", ")})` : ""}.
-          {mode === "simple" ? " Switch to Pro for every setting." : " Hover a setting for what it does."}
+          {mode === "simple" ? " Researcher detail (bottom left) shows every setting." : " Hover a setting for what it does."}
         </div>
 
         <div className="insp-section">Thinking budget</div>

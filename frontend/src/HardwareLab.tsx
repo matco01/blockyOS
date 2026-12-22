@@ -105,7 +105,7 @@ export default function HardwareLab({ embedded = false }: { embedded?: boolean }
           <label><span>Model (Hugging Face checkpoint)</span>
             <select className="field select" value={f.checkpoint} onChange={(e) => setF({ ...f, checkpoint: e.target.value })}>
               {checkpoints.map((c) => <option key={c.id} value={c.id}>{c.repo}</option>)}</select>
-            {!checkpoints.length && <em>No checkpoints on this device yet: download one under <a href="#/internals">Internals</a> (a small one, such as a 0.5–1B model, runs fastest).</em>}
+            {!checkpoints.length && <em>No checkpoints on this device yet: download one under <a href="#/internals">Train &amp; inspect</a> (a small one, such as a 0.5–1B model, runs fastest).</em>}
           </label>
           <label><span>Chips simulated (trials) · text chunks</span>
             <div className="ft-row">

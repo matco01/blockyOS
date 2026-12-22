@@ -1,7 +1,8 @@
 /* Projects: the front door. A project is what you are making; everything you do happens inside one. */
 import { useCallback, useEffect, useState } from "react";
-import { ArrowLeft, Boxes, Brain, Code, Cpu, Database, Download, FileText, FolderKanban, GitBranch, Hammer, Layers, Pencil, Play, Plus, Rocket, Sparkles, Trash2, Wand2 } from "lucide-react";
+import { ArrowLeft, Boxes, Brain, ChevronRight, Code, Cpu, Database, Download, FileText, FolderKanban, GitBranch, Hammer, Layers, Pencil, Play, Plus, Rocket, Sparkles, Trash2, Wand2 } from "lucide-react";
 import { api, Dataset, ExpRun, ModelFile, Project, ProjectCode, ProjectExperiment, ProjectResults, Status } from "./api";
+import BlockMark from "./BlockMark";
 import { DropZone, FilePick, fmtBytes, LinkDownload, ProgressBar } from "./Upload";
 import { PublishPanel } from "./Ship";
 import ExperimentsPage from "./ExperimentsPage";
@@ -24,6 +25,8 @@ function ago(t: number) {
   const d = Math.floor(s / 86400);
   return d === 1 ? "yesterday" : `${d} days ago`;
 }
+
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 /** The two or three numbers that say how a version is doing. */
 function KeyNumbers({ r }: { r: ProjectResults | null | undefined }) {
@@ -48,13 +51,16 @@ function MoveTo({ kind, id, projects, onMoved }: { kind: "experiment" | "code"; 
   );
 }
 
-export default function ProjectsPage({ projectId, status, open }: { projectId: number | null; status: Status | null; open: (id: number | null) => void }) {
-  return projectId != null ? <ProjectView id={projectId} status={status} back={() => open(null)} /> : <ProjectList open={open} />;
+export default function ProjectsPage({ projectId, status, open, startNew, onChanged }: { projectId: number | null; status: Status | null; open: (id: number | null) => void; /** Goes up each time "New project" is chosen elsewhere in the app. */ startNew: number; onChanged: () => void }) {
+  return projectId != null ? <ProjectView key={projectId} id={projectId} status={status} back={() => open(null)} onRenamed={onChanged} /> : <ProjectList open={open} startNew={startNew} />;
 }
 
 // ---------- The list ----------
 
-function ProjectList({ open }: { open: (id: number) => void }) {
+/** The last "New project" request already shown, so coming back to the list later doesn't reopen the form. */
+let handledNew = 0;
+
+function ProjectList({ open, startNew }: { open: (id: number) => void; startNew: number }) {
   const [data, setData] = useState<{ projects: Project[]; unassigned: { experiments: ProjectExperiment[]; code: ProjectCode[] } } | null>(null);
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState(""), [goal, setGoal] = useState("");
@@ -62,6 +68,7 @@ function ProjectList({ open }: { open: (id: number) => void }) {
   const [err, setErr] = useState(""), [busy, setBusy] = useState(false);
   const load = useCallback(() => api.projects().then(setData).catch((e) => setErr((e as Error).message)), []);
   useEffect(() => { load(); }, [load]);
+  useEffect(() => { if (startNew > handledNew) { handledNew = startNew; setCreating(true); } }, [startNew]);
 
   const create = async () => {
     if (!name.trim() || busy) return;
@@ -76,7 +83,7 @@ function ProjectList({ open }: { open: (id: number) => void }) {
       <div className="pj-head">
         <div>
           <h1 className="page-title">Projects</h1>
-          <p className="page-sub">Everything you are making, each in one place: the model, every version you try, the results, and what you ship.</p>
+          <p className="page-sub">Each project keeps a model or chip design together with every version you try, the results, and what you ship.</p>
         </div>
         {data && data.projects.length > 0 && <button className="btn" onClick={() => setCreating(true)}><Plus /> New project</button>}
       </div>
@@ -104,32 +111,23 @@ function ProjectList({ open }: { open: (id: number) => void }) {
 
       {!data && !err && <p role="status">Loading projects…</p>}
       {data && data.projects.length > 0 && (
-        <div className="pj-grid">
+        <div className="group pj-list">
           {data.projects.map((p) => {
             const versions = p.experiments.reduce((n, e) => n + e.done, 0);
             const active = p.experiments.reduce((n, e) => n + e.active, 0);
             const best = p.experiments.find((e) => e.latest?.results || e.baseline?.results);
             return (
-              p.kind === "hardware" ? (
-                <button key={p.id} className="pj-card" onClick={() => open(p.id)}>
-                  <span className="pj-card-icon"><Cpu /></span>
-                  <b className="pj-card-name">{p.name}</b>
-                  {p.goal ? <span className="pj-card-goal">{p.goal}</span> : <span className="pj-card-goal muted">No goal written yet</span>}
-                  <span className="pj-card-meta">Hardware · {p.hardware?.designs ?? 0} design{p.hardware?.designs === 1 ? "" : "s"} · {p.hardware?.runs ?? 0} run{p.hardware?.runs === 1 ? "" : "s"}</span>
-                  <span className="pj-card-foot">Active {ago(p.last_activity)}</span>
-                </button>
-              ) :
-              <button key={p.id} className="pj-card" onClick={() => open(p.id)}>
-                <span className="pj-card-icon"><FolderKanban /></span>
-                <b className="pj-card-name">{p.name}</b>
-                {p.goal ? <span className="pj-card-goal">{p.goal}</span> : <span className="pj-card-goal muted">No goal written yet</span>}
-                <span className="pj-card-meta">
-                  {p.experiments.length} model{p.experiments.length === 1 ? "" : "s"} · {versions} version{versions === 1 ? "" : "s"} measured
-                  {p.code.length > 0 && <> · {p.code.length} code workspace{p.code.length === 1 ? "" : "s"}</>}
-                  {active > 0 && <> · <span className="pj-live">{active} running</span></>}
+              <button key={p.id} className="pj-row" onClick={() => open(p.id)}>
+                <BlockMark id={p.id} size={32} />
+                <span><span className="pj-row-name">{p.name}</span><span className="pj-row-goal">{p.goal || (p.kind === "hardware" ? "Hardware project" : "Model project")}</span></span>
+                <span className="pj-row-what">
+                  {p.kind === "hardware" ? <>{plural(p.hardware?.designs ?? 0, "chip design")} · {plural(p.hardware?.runs ?? 0, "run")}</> : <>
+                    {plural(p.experiments.length, "model")} · {plural(versions, "version")} measured
+                    {active > 0 && <> · <span className="pj-live">{active} running</span></>}
+                    {best && <KeyNumbers r={(best.latest ?? best.baseline)?.results} />}</>}
                 </span>
-                {best && <KeyNumbers r={(best.latest ?? best.baseline)?.results} />}
-                <span className="pj-card-foot">Active {ago(p.last_activity)}</span>
+                <span className="pj-row-when">{ago(p.last_activity)}</span>
+                <ChevronRight aria-hidden />
               </button>
             );
           })}
@@ -160,7 +158,7 @@ function ProjectList({ open }: { open: (id: number) => void }) {
 
 // ---------- Inside a project ----------
 
-function ProjectView({ id, status, back }: { id: number; status: Status | null; back: () => void }) {
+function ProjectView({ id, status, back, onRenamed }: { id: number; status: Status | null; back: () => void; onRenamed: () => void }) {
   const [p, setP] = useState<Project | null>(null);
   const [err, setErr] = useState("");
   const [tab, setTabState] = useState<Tab>(() => {
@@ -186,9 +184,9 @@ function ProjectView({ id, status, back }: { id: number; status: Status | null; 
 
   if (err && !p) return <div className="page"><div className="page-inner"><p className="error">{err}</p><button className="btn ghost" onClick={back}><ArrowLeft /> All projects</button></div></div>;
   if (!p) return <div className="page"><div className="page-inner"><p role="status">Loading project…</p></div></div>;
-  if (p.kind === "hardware") return <HardwareProject project={p} back={back} reload={load} />;
+  if (p.kind === "hardware") return <HardwareProject project={p} back={back} reload={() => { load(); onRenamed(); }} />;
 
-  const save = async () => { await api.projectUpdate(p.id, { name, goal }); setEditing(false); load(); };
+  const save = async () => { await api.projectUpdate(p.id, { name, goal }); setEditing(false); load(); onRenamed(); };
   const remove = async () => {
     if (!confirm(`Delete the project "${p.name}"? Its experiments and code are kept and appear under "Not in a project yet".`)) return;
     await api.projectDelete(p.id); back();
@@ -198,7 +196,6 @@ function ProjectView({ id, status, back }: { id: number; status: Status | null; 
 
   return (
     <div className="page"><div className="page-inner wide">
-      <button className="pj-back" onClick={back}><ArrowLeft /> All projects</button>
       {editing ? (
         <form className="pj-edit" onSubmit={(e) => { e.preventDefault(); save(); }}>
           <input className="field pj-edit-name" autoFocus value={name} maxLength={80} onChange={(e) => setName(e.target.value)} aria-label="Project name" />
@@ -319,12 +316,12 @@ function Overview({ project, openVersions, build, onChanged }: { project: Projec
       <div className="group pad pj-next">
         <Sparkles />
         {project.experiments.some((e) => e.active > 0)
-          ? <div><b>Measuring now.</b><span>Results appear under Versions as each run finishes. Long runs keep the GPU busy; the chat model is paused meanwhile.</span></div>
+          ? <div><b>Measuring now.</b><span>Results appear under Tests as each run finishes. Long runs keep the GPU busy; the chat model is paused meanwhile.</span></div>
           : unmeasured
             ? <div><b>Next: measure the starting point of {unmeasured.name}.</b><span>Every change is compared against it, so it comes first.</span><button className="btn small" onClick={() => openVersions(unmeasured.id)}><Play /> Open and measure</button></div>
             : measured
               ? <div><b>Next: try a change and see whether it helps.</b><span>Make a smaller version, fine-tune it on your data, or change one setting on the canvas.</span><span className="flow-toolbar"><button className="btn small" onClick={() => build("smaller")}><Layers /> Make it smaller</button><button className="btn small ghost" onClick={() => build("finetune")}><Wand2 /> Fine-tune</button><button className="btn small ghost" onClick={() => openVersions(measured.id, "canvas")}><GitBranch /> Change a setting</button></span></div>
-              : <div><b>Next: build something.</b><span>Your code is here; when it reports results, use them in Versions.</span><button className="btn small" onClick={() => build("code")}>Open your code</button></div>}
+              : <div><b>Next: build something.</b><span>Your code is here; when it reports results, use them in Tests.</span><button className="btn small" onClick={() => build("code")}>Open your code</button></div>}
       </div>
 
       {project.experiments.length > 0 && <div className="group-label">Models in this project</div>}
@@ -377,14 +374,14 @@ function Build({ project, recipe, setRecipe, onChanged, openVersions, datasets, 
           </button>
         ))}
       </div>
-      {!recipe && <p className="row-sub">Choose what you want to build. Everything you build becomes a model you can measure under Versions.</p>}
+      {!recipe && <p className="row-sub">Choose what you want to build. Everything you build becomes a model you can measure under Tests.</p>}
 
       {recipe === "smaller" && (ggufs.length === 0
         ? <div className="group pad pj-empty"><b>Add a starting model first.</b><p>A smaller version is made from a model in this project. Add one on the Overview tab.</p></div>
         : <div className="group pad">
           {ggufs.length > 1 && <label className="pj-inline">From<select className="field select" value={model} onChange={(e) => setModel(e.target.value)}>{ggufs.map((m) => <option key={m}>{m}</option>)}</select></label>}
           <WeightsWorkshop model={model} onBuilt={() => setBuilt(true)} />
-          {built && <p className="pj-hint">Built. To measure it, open <button className="link" onClick={() => openVersions(project.experiments.find((e) => e.model === model)?.id ?? null)}>Versions</button> and choose <i>Change → Weights</i>.</p>}
+          {built && <p className="pj-hint">Built. To measure it, open <button className="link" onClick={() => openVersions(project.experiments.find((e) => e.model === model)?.id ?? null)}>Tests</button> and choose <i>Change → Weights</i>.</p>}
         </div>)}
       {recipe === "finetune" && <><DataHint datasets={datasets} goData={goData} /><InternalsPage embedded initialTab="ft" datasets={datasets} /></>}
       {recipe === "train" && <><DataHint datasets={datasets} goData={goData} /><InternalsPage embedded initialTab="train" datasets={datasets} /></>}

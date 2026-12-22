@@ -308,7 +308,7 @@ their time and the SHA-256 of their content, and carry the protocol version. Run
 confirmatory for it; earlier runs are exploratory. A preregistered equivalence margin takes precedence over one set
 later in the test settings.
 
-## 15. Full training (Internals → Full training)
+## 15. Full training (Develop → Train & inspect → Full training)
 
 Not part of a profile run, but its outputs feed experiments. A fixed share of the examples (default 2%, chosen with the
 seed before training) is held out; held-out loss (token-weighted) and perplexity are measured before the first step,

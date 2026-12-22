@@ -435,7 +435,7 @@ function RemoteRuns({ exp, onImported }: { exp: Experiment; onImported: () => vo
       {(open || jobs.length > 0) && (
         <div className="imp" style={{ flexDirection: "column", alignItems: "stretch" }}>
           {open && (devs.length === 0
-            ? <span className="row-sub">No devices yet: add one in <a href="#/settings">Settings → Remote access & devices</a>.</span>
+            ? <span className="row-sub">No devices yet: add one in <a href="#/settings?tab=devices">Settings → Remote access & devices</a>.</span>
             : <>
               <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
                 <span className="row-sub">Device</span>
@@ -923,7 +923,7 @@ export default function ExperimentsPage({ status, projectId, openExp, onChanged,
       <div className={`${projectId == null ? "page-inner wide" : ""} ${tab === "canvas" ? "xfull" : ""}`}>
         {projectId == null && <>
           <h1 className="page-title">Experiments</h1>
-          <p className="page-sub">Start from a baseline, branch a change, and compare models or registered research methods. Inspect measurement contracts and uncertainty before drawing conclusions.</p>
+          <p className="page-sub">Measure a baseline, change one thing at a time, and compare the runs with their uncertainty.</p>
         </>}
 
         <div className="xbar">
@@ -932,7 +932,11 @@ export default function ExperimentsPage({ status, projectId, openExp, onChanged,
             {list.map((e) => <option key={e.id} value={e.id}>{e.name} · {e.id === exp?.id ? runs.length : e.runs} run{(e.id === exp?.id ? runs.length : e.runs) === 1 ? "" : "s"}</option>)}
           </select>
           <button className="btn small ghost" onClick={() => setCreating(!creating)}><Plus /> {projectId == null ? "New experiment" : "Add a model"}</button>
-          <details className="flow-study-tools" open={mode === "pro" || undefined}><summary>Study tools and export</summary><div className="flow-toolbar">
+          {!view && exp && <div className="segmented" role="group" aria-label="View">
+            <button className={tab === "report" ? "on" : ""} aria-pressed={tab === "report"} onClick={() => setTab("report")}>Report</button>
+            <button className={tab === "canvas" ? "on" : ""} aria-pressed={tab === "canvas"} onClick={() => setTab("canvas")}>Canvas</button>
+          </div>}
+          <details className="flow-study-tools" open={mode === "pro" || undefined}><summary>Export and import</summary><div className="flow-toolbar">
           {exp && <>
             <a className="btn small ghost" href={`/api/experiments/${exp.id}/export.csv`}><Download /> CSV</a>
             <a className="btn small ghost" href={`/api/experiments/${exp.id}/export.json`} title="Everything, including hardware: import it on another Blocky device to compare"><Download /> JSON</a>
@@ -965,14 +969,6 @@ export default function ExperimentsPage({ status, projectId, openExp, onChanged,
 
         {exp && L && (
           <>
-            <details className="flow-device" open={mode === "pro" || undefined}><summary>Device and measured limits</summary><div className="xhwline"><Cpu size={14} />
-              <span>{L.gpu?.replace("NVIDIA GeForce ", "") ?? "No GPU"}</span>
-              <span>VRAM {(L.vram_mb / 1024).toFixed(0)} GB · {L.gpu_bandwidth_gbps ?? "?"} GB/s</span>
-              <span>{L.gpu_tflops ?? "?"} TFLOPS <span className="muted">({L.gpu_tflops_kind ?? "unknown"})</span></span>
-              <span>RAM {(L.ram_mb / 1024).toFixed(0)} GB · {L.ram_bandwidth_gbps ?? "?"} GB/s measured</span>
-              <span>{L.cpu}</span>
-            </div></details>
-
             {running && <Running run={running} onStop={() => api.experimentCancel(running.id).then(load)} />}
             {queued.filter((r) => r.id !== running?.id).length > 0 && (
               <div className="xqueue">
@@ -983,14 +979,7 @@ export default function ExperimentsPage({ status, projectId, openExp, onChanged,
               </div>
             )}
 
-            {exp.model.startsWith("method:") ? <details className="flow-advanced" open={mode === "pro" || undefined}><summary>Evaluator measurement contract</summary><p className="row-sub">Registered methods use their own evaluator contracts. Native profile phases are unavailable unless a compatible evaluator explicitly supplies them.</p></details> : <details className="flow-advanced" open={mode === "pro" || undefined}><summary>Measurement protocol and test settings</summary><TestProtocol exp={exp} onSaved={load} /></details>}
-            {view ? <span className="row-sub">{view === "report" ? "Measure, compare and validate: follow the steps below, or open the full report for every detail." : "The map of everything tried and what it led to. Click a card to branch a change; drag, zoom and annotate."}</span> : <div className="xviewbar">
-              <div className="segmented">
-                <button className={tab === "report" ? "on" : ""} onClick={() => setTab("report")}>Report</button>
-                <button className={tab === "canvas" ? "on" : ""} onClick={() => setTab("canvas")}>Canvas</button>
-              </div>
-              <span className="row-sub">{tab === "report" ? "Follow the steps below, or open the full report for every detail." : "The map of this experiment: what was tried, what it led to. Drag, zoom, annotate."}</span>
-            </div>}
+            {(view ?? tab) === "canvas" && <p className="row-sub">The map of what was tried and what it led to. Click a card to branch a change; drag, zoom and annotate.</p>}
 
             {tab === "canvas" ? <ResearchCanvas key={exp.id} exp={exp} runs={runs} branchPanel={branchPanel} onChanged={load}
               onRepeat={(r) => api.experimentRun(exp.id, "", r.config, r.parent_id ?? null).then(load).catch((e) => setErr((e as Error).message))}
@@ -1082,6 +1071,16 @@ export default function ExperimentsPage({ status, projectId, openExp, onChanged,
               </>
             )}
             </>}
+            <div className="xref">
+            <details className="flow-device" open={mode === "pro" || undefined}><summary>Device and measured limits</summary><div className="xhwline"><Cpu size={14} />
+              <span>{L.gpu?.replace("NVIDIA GeForce ", "") ?? "No GPU"}</span>
+              <span>VRAM {(L.vram_mb / 1024).toFixed(0)} GB · {L.gpu_bandwidth_gbps ?? "?"} GB/s</span>
+              <span>{L.gpu_tflops ?? "?"} TFLOPS <span className="muted">({L.gpu_tflops_kind ?? "unknown"})</span></span>
+              <span>RAM {(L.ram_mb / 1024).toFixed(0)} GB · {L.ram_bandwidth_gbps ?? "?"} GB/s measured</span>
+              <span>{L.cpu}</span>
+            </div></details>
+            {exp.model.startsWith("method:") ? <details className="flow-advanced" open={mode === "pro" || undefined}><summary>Evaluator measurement contract</summary><p className="row-sub">Registered methods use their own evaluator contracts. Native profile phases are unavailable unless a compatible evaluator explicitly supplies them.</p></details> : <details className="flow-advanced" open={mode === "pro" || undefined}><summary>Measurement protocol and test settings</summary><TestProtocol exp={exp} onSaved={load} /></details>}
+            </div>
           </>
         )}
       </div>

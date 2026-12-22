@@ -48,7 +48,7 @@ editing code. This file is for changing Blocky itself.
 | `backend/app/schematic.py`, `frontend/src/SchematicEditor.tsx` | The schematic editor: drawn sky130 circuits to a checked netlist (no user text reaches ngspice), simulated with probes, corners and Monte Carlo |
 | `backend/app/hwlab.py`, `torch_tools/hwsim.py` | Hardware lab: a model on a simulated chip (analog in-memory computing with device physics, or digital number formats); presets, checks, sweeps, CSV. Spec: docs/HARDWARE_LAB.md |
 | `backend/tests/` | pytest suite (no GPU or models needed) |
-| `frontend/src/` | React + TypeScript UI (Vite). `ProjectsPage.tsx` (front door), `ExperimentsPage.tsx`, `ResearchCanvas.tsx`, `expmetrics.ts`, `GuidePage.tsx` |
+| `frontend/src/` | React + TypeScript UI (Vite). `nav.ts` (sections, pages and URLs: add a page there), `App.tsx` (frame), `styles.css` (tokens and shared components: use them, no per-page look), `ProjectsPage.tsx` (front door), `ExperimentsPage.tsx`, `ResearchCanvas.tsx`, `expmetrics.ts`, `GuidePage.tsx` |
 | `client/blocky.py`, `blocky_cli.py` | Python client used in notebooks, and the `blocky` command (`blocky measure …`) |
 | `scripts/` | Install and setup scripts (`get.sh` one-command install/update, `install.sh`, `setup-ml.sh`, `setup-vllm.sh`, `setup-sglang.sh`, `setup-trtllm.sh`, `setup-notebooks.sh`) |
 | `Dockerfile`, `docker-compose.yml` | Container image; without systemd Blocky supervises the chat model itself (`BLOCKY_SUPERVISE_LLM=1`) |

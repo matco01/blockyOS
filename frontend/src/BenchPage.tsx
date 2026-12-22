@@ -155,7 +155,7 @@ export default function BenchPage({ status }: { status: Status | null }) {
   useEffect(() => {
     const ids = Object.entries(slots).sort((a, b) => a[1] - b[1]).map(([id]) => id);
     const want = ids.length ? `#/bench?compare=${ids.join(",")}` : "#/bench";
-    if (window.location.hash !== want) window.history.replaceState(null, "", want);
+    if (window.location.hash.startsWith("#/bench") && window.location.hash !== want) window.history.replaceState(null, "", want);
   }, [slots]);
   const [metric, setMetric] = useState<"speed" | "efficiency">("speed");
   const pollRef = useRef<number | undefined>(undefined);
@@ -252,7 +252,7 @@ export default function BenchPage({ status }: { status: Status | null }) {
             </select>
           </div>
           {mode === "simple" && (
-            <div className="row"><div className="row-main row-sub">{PRESETS.find((p) => p.id === preset)?.hint ?? "Custom test."} Switch to Pro for every llama-bench option.</div></div>
+            <div className="row"><div className="row-main row-sub">{PRESETS.find((p) => p.id === preset)?.hint ?? "Custom test."} Researcher detail (bottom left) shows every llama-bench option.</div></div>
           )}
           <Pro><div className="row form-grid">
             <label><span>Prompt tokens (pp)</span><input className="field mono" value={form.p} onChange={(e) => { setForm({ ...form, p: e.target.value }); setPreset("custom"); }} /></label>

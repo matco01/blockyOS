@@ -1,10 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AlertCircle, Check, Cpu, Download as DownloadIcon, HardDrive, Loader2, MemoryStick, RotateCw, Search, Trash2, X } from "lucide-react";
 import { api, CatalogItem, Download, Fit, Hardware, HfFile, ModelFile, Runtime, Status } from "./api";
-import { BLOCK_COLORS } from "./settings";
 import Anatomy from "./Anatomy";
 import QuantLab from "./QuantLab";
-import { Pro, Tabs, Term, useMode } from "./ui";
+import { Pro, Tabs, Term } from "./ui";
 import { modelTitle } from "./workflow";
 
 const GB = 2 ** 30;
@@ -49,7 +48,6 @@ export default function ModelsPage({ status }: { status: Status | null }) {
   const [hf, setHf] = useState<HfFile[] | null>(null);
   const [hfState, setHfState] = useState<"idle" | "loading" | string>("idle");
   const switching = status?.busy === "switching";
-  const mode = useMode();
   const [tab, setTab] = useState<"mine" | "get" | "inside" | "compress">(() => (new URLSearchParams(window.location.hash.split("?")[1] ?? "").get("tab") as "mine" | "get" | "inside" | "compress") || "mine");
 
   const load = useCallback(() => {
@@ -123,6 +121,18 @@ export default function ModelsPage({ status }: { status: Status | null }) {
     try { await api.deleteModel(m.file); load(); } catch (e) { setError((e as Error).message); }
   };
 
+  // Versions of one model belong together: same title and parameter count, smallest file first; the running model's group on top.
+  const families = useMemo(() => {
+    const by = new Map<string, { title: string; size: string | null | undefined; models: ModelFile[] }>();
+    for (const m of data?.models ?? []) {
+      const title = modelTitle(m), key = `${title}|${m.size_label ?? ""}`;
+      if (!by.has(key)) by.set(key, { title, size: m.size_label, models: [] });
+      by.get(key)!.models.push(m);
+    }
+    const out = [...by.entries()].map(([key, f]) => ({ ...f, key, models: [...f.models].sort((a, b) => a.size_bytes - b.size_bytes) }));
+    return out.sort((a, b) => Number(b.models.some((m) => m.active)) - Number(a.models.some((m) => m.active)));
+  }, [data]);
+
   const activeDownloads = downloads.filter((d) => d.status === "downloading" || d.status === "error");
 
   return (
@@ -147,29 +157,22 @@ export default function ModelsPage({ status }: { status: Status | null }) {
           {!data && !error && <p className="row" role="status">Loading local models...</p>}
           {!data && error && <button className="btn" onClick={() => { setError(null); load(); }}>Retry loading models</button>}
           {data?.models.length === 0 && <div className="row"><div className="row-main muted">No models yet. Open "Get more" to download one.</div></div>}
-          {data?.models.map((m, i) => (
-            <div className="row model-row" key={m.file}>
-              <span className="model-tile" style={{ "--c": BLOCK_COLORS[i % BLOCK_COLORS.length] } as React.CSSProperties}>{m.size_label ?? "?"}</span>
-              <div className="row-main">
-                <div className="model-name">{modelTitle(m)} {m.experts ? <span className="badge"><Term k="moe">MoE</Term> {m.experts_used}/{m.experts}</span> : null}</div>
-                <div className="row-sub model-file" title={m.file}>{m.file}</div>
-                {mode === "pro" ? (
-                  <div className="row-sub mono">
-                    {[m.architecture, m.quant, fmtGB(m.size_bytes), m.layers && `${m.layers} layers`, m.context_length && `${fmtCtx(m.context_length)} trained ctx`, m.license].filter(Boolean).join(" · ")}
-                  </div>
-                ) : (
-                  <div className="row-sub">
-                    {m.size_label ? `${m.size_label.replace("B", " billion")} parameters` : "Model"} · {fmtGB(m.size_bytes)} on disk · <Term k="quant">{m.quant ?? "?"}</Term> compression
-                  </div>
-                )}
-              </div>
-              <FitBadge fit={m.fit} />
-              {m.active ? (
-                <span className="badge you"><Check size={12} /> Running</span>
-              ) : (
-                <button className="btn small" disabled={switching || !!status?.busy} onClick={() => data && apply({ ...data.runtime, model: m.file })}>Load</button>
-              )}
-              <button className="icon-btn danger" title="Delete" disabled={m.active} onClick={() => remove(m)}><Trash2 /></button>
+          {families.map((f) => (
+            <div className="mg" key={f.key}>
+              <div className="mg-head"><b>{f.title}</b><span>{[f.size && `${f.size} parameters`, f.models.length > 1 && `${f.models.length} versions`].filter(Boolean).join(" · ")}</span></div>
+              {f.models.map((m) => (
+                <div className={`mg-row ${m.active ? "on" : ""}`} key={m.file}>
+                  <span className="mg-quant"><Term k="quant">{m.quant ?? "?"}</Term></span>
+                  <span className="mg-file" title={m.file}>{m.file}
+                    {m.experts ? <span className="badge"><Term k="moe">MoE</Term> {m.experts_used}/{m.experts}</span> : null}
+                    <Pro><span className="mg-pro">{[m.architecture, m.layers && `${m.layers} layers`, m.context_length && `${fmtCtx(m.context_length)} trained ctx`, m.license].filter(Boolean).join(" · ")}</span></Pro></span>
+                  <span className="mg-size">{fmtGB(m.size_bytes)}</span>
+                  <FitBadge fit={m.fit} />
+                  {m.active ? <span className="mg-running"><Check size={14} /> Running</span>
+                    : <button className="btn small ghost" disabled={switching || !!status?.busy} onClick={() => data && apply({ ...data.runtime, model: m.file })}>Load</button>}
+                  <button className="icon-btn danger" title={m.active ? "The running model can't be deleted" : `Delete ${m.file}`} aria-label={`Delete ${m.file}`} disabled={m.active} onClick={() => remove(m)}><Trash2 /></button>
+                </div>
+              ))}
             </div>
           ))}
         </div>
@@ -283,7 +286,7 @@ export default function ModelsPage({ status }: { status: Status | null }) {
           {data?.catalog.map((c, i) => {
             const dl = downloads.find((d) => d.file === c.file && d.status === "downloading");
             return (
-              <div className="catalog-card" key={c.file} style={{ "--c": BLOCK_COLORS[i % BLOCK_COLORS.length] } as React.CSSProperties}>
+              <div className="catalog-card" key={c.file}>
                 <div className="catalog-top"><span className="catalog-dot" /><b>{c.title}</b><span className="muted small">{fmtGB(c.size)}</span></div>
                 <div className="small muted catalog-note">{c.note}</div>
                 <div className="catalog-bottom">

@@ -143,9 +143,8 @@ export default function ChipStudio() {
     <div className="page cs">
       <div className="cs-page">
         <header className="cs-head">
-          <div className="cs-title"><Cpu aria-hidden />
-            <div><h1>Chip Studio</h1><span>How AI hardware computes, from physics to a running model</span></div>
-          </div>
+          <h1 className="page-title">Chip Studio</h1>
+          <p className="page-sub">How AI hardware computes, from physics to a running model.</p>
           <nav className="cs-levels" aria-label="Level">
             {LEVELS.map((l) => (
               <button key={l.id} type="button" className={level === l.id ? "on" : ""} aria-current={level === l.id ? "page" : undefined} onClick={() => setLevel(l.id)}>
@@ -167,7 +166,7 @@ export default function ChipStudio() {
                   </button>
                 </div>
               ))}
-              <div className="cs-rail-note">Want every setting, the raw data and exports? Switch the workspace to <b>Researcher</b> (bottom left).</div>
+              <div className="cs-rail-note">Want every setting, the raw data and exports? Switch the detail to <b>Researcher</b> (bottom left).</div>
             </nav>
           )}
 

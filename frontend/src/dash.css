@@ -6,26 +6,19 @@
 :root[data-theme="dark"] { --neutral-seg: #52525b; }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --neutral-seg: #52525b; } }
 
-/* Helper text works anywhere, not only inside .row */
-.row-sub { font-size: 12.5px; color: var(--text-2); line-height: 1.45; }
 
 /* Glossary term */
 .term { position: relative; text-decoration: underline dotted; text-decoration-color: var(--text-3); text-underline-offset: 3px; cursor: help; outline: none; }
 .term:focus-visible { text-decoration-color: var(--accent); }
 .term-pop {
   position: absolute; z-index: 50; left: 50%; bottom: calc(100% + 8px); transform: translateX(-50%);
-  width: 260px; padding: 10px 12px; border-radius: 12px; background: var(--surface); box-shadow: var(--shadow-float);
+  width: 260px; padding: 10px 12px; border-radius: var(--r-card); background: var(--surface); box-shadow: var(--shadow-float);
   display: flex; flex-direction: column; gap: 4px; text-align: left; white-space: normal;
   font-size: 12.5px; line-height: 1.45; font-weight: 400; color: var(--text-2); letter-spacing: 0; text-transform: none;
   animation: rise 0.2s var(--ease);
 }
 .term-pop b { color: var(--text); font-size: 13px; font-weight: 600; }
 .term-pop .why { color: var(--accent); }
-
-/* Mode switch */
-.mode-switch { padding: 8px 4px 2px; }
-.mode-switch .segmented { width: 100%; display: flex; }
-.mode-switch .segmented button { flex: 1; }
 
 /* Overview */
 .dash-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; }
@@ -35,17 +28,16 @@
 
 .hero-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 18px; }
 .hero { --c: var(--accent); position: relative; overflow: hidden; padding: 16px 18px 14px; border-radius: var(--r-card); background: var(--surface); box-shadow: var(--shadow-card); display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-.hero::after { content: ""; position: absolute; inset: auto -40px -60px auto; width: 160px; height: 160px; border-radius: 50%; background: radial-gradient(closest-side, color-mix(in srgb, var(--c) 18%, transparent), transparent); pointer-events: none; }
 .hero-head { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--text-2); font-weight: 500; }
-.hero-icon { width: 26px; height: 26px; border-radius: 8px; display: grid; place-items: center; color: var(--c); background: color-mix(in srgb, var(--c) 15%, transparent); }
+.hero-icon { width: 16px; height: 26px; border-radius: 8px; display: grid; place-items: center; color: var(--text-3); }
 .hero-icon svg { width: 15px; height: 15px; }
-.hero-value { font-family: var(--font-display); font-size: 38px; font-weight: 600; letter-spacing: -0.035em; line-height: 1.1; margin-top: 6px; font-variant-numeric: tabular-nums; }
+.hero-value { font-family: var(--font-display); font-size: 28px; font-weight: 600; letter-spacing: -0.022em; line-height: 1.1; margin-top: 6px; font-variant-numeric: tabular-nums; }
 .hero-value small { font-size: 15px; color: var(--text-3); font-weight: 500; margin-left: 4px; letter-spacing: 0; }
 .hero-foot { font-size: 11px; color: var(--text-3); margin-top: 6px; }
 .hero .linechart { margin-top: 8px; }
 
 /* Verdict chips: status meaning always carried by the text, color is secondary */
-.verdict { align-self: flex-start; font-size: 12px; font-weight: 500; padding: 2px 9px; border-radius: 99px; background: var(--surface-2); color: var(--text-2); }
+.verdict { align-self: flex-start; font-size: 12px; font-weight: 500; padding: 2px 9px; border-radius: 5px; background: var(--surface-2); color: var(--text-2); }
 .verdict.tone-great, .verdict.tone-good { color: #1f9d55; background: rgb(52 199 89 / 0.13); }
 .verdict.tone-meh { color: var(--text-2); }
 .verdict.tone-bad { color: #d63b30; background: rgb(255 59 48 / 0.12); }
@@ -80,11 +72,9 @@
 .mm-pro { color: var(--text-3); line-height: 1.6; padding-top: 4px; border-top: 1px solid var(--hairline); }
 
 .layer-strip { display: flex; gap: 2px; height: 22px; }
-.layer-strip span { flex: 1; border-radius: 4px; min-width: 3px; animation: pop-in 0.5s var(--ease) both; }
+.layer-strip span { flex: 1; border-radius: 4px; min-width: 3px; }
 .layer-strip span.gpu { background: var(--series-1); }
 .layer-strip span.cpu { background: var(--series-3); }
-.layer-strip span:nth-child(4n+2) { animation-delay: 0.03s; } .layer-strip span:nth-child(4n+3) { animation-delay: 0.06s; } .layer-strip span:nth-child(4n) { animation-delay: 0.09s; }
-@keyframes pop-in { from { opacity: 0; transform: scaleY(0.3); } }
 
 /* Live hardware */
 .live-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
@@ -96,12 +86,12 @@
 /* Try next */
 .tips { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; }
 .tip { display: flex; align-items: flex-start; gap: 12px; padding: 14px 16px; text-align: left; border-radius: var(--r-card); background: var(--surface); box-shadow: var(--shadow-card); transition: transform 0.25s var(--ease), box-shadow 0.25s var(--ease); }
-.tip:hover { transform: translateY(-2px); box-shadow: 0 0 0 1px color-mix(in srgb, var(--c) 50%, transparent), 0 16px 32px -20px var(--c); }
-.tip-icon { width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center; flex-shrink: 0; color: var(--c); background: color-mix(in srgb, var(--c) 15%, transparent); }
+.tip:hover { background: var(--surface-2); box-shadow: 0 0 0 1px var(--line-strong); }
+.tip-icon { width: 20px; height: 20px; border-radius: 10px; display: grid; place-items: center; flex-shrink: 0; color: var(--text-3); }
 .tip-icon svg { width: 17px; height: 17px; }
 .tip-body { flex: 1; display: flex; flex-direction: column; gap: 3px; font-size: 13px; color: var(--text-2); line-height: 1.45; }
 .tip-body b { color: var(--text); font-size: 14px; font-weight: 600; }
-.tip-cta { display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; font-weight: 500; color: var(--c); white-space: nowrap; align-self: center; }
+.tip-cta { display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; font-weight: 500; color: var(--accent); white-space: nowrap; align-self: center; }
 .tip-cta svg { width: 14px; height: 14px; transition: transform 0.2s var(--ease); }
 .tip:hover .tip-cta svg { transform: translateX(3px); }
 

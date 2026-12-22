@@ -447,8 +447,8 @@ export default function InternalsPage({ initialTab, embedded, datasets }: { init
     <div className={embedded ? "embedded" : "page"}>
       <div className={embedded ? "" : "page-inner wide"}>
         {!embedded && <>
-          <h1 className="page-title">Internals</h1>
-          <p className="page-sub">The PyTorch side of the lab: look inside a model's layers, fine-tune it (LoRA or every weight) or pretrain one, then measure the result like any other weights.</p>
+          <h1 className="page-title">Train and inspect</h1>
+          <p className="page-sub">Look inside a model's layers, fine-tune it or train one from scratch in PyTorch, then measure the result like any other model.</p>
         </>}
         {status && !status.installed && <div className="group pad"><b>The PyTorch environment isn't installed.</b> <span className="row-sub">On the box: bash scripts/setup-ml.sh (a few GB).</span></div>}
         {status?.installed && <div className="row-sub ft-env"><Brain size={14} /> PyTorch {status.torch} · CUDA {status.cuda ? "on" : "off"} · transformers {status.transformers} · peft {status.peft}</div>}

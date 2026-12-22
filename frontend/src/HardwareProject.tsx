@@ -3,7 +3,7 @@
  * with the one it came from, and the papers behind the work. Spec: docs/HARDWARE_PROJECTS.md, stage 1a.
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ArrowLeft, Atom, Binary, BookOpen, CircuitBoard, Cpu, ExternalLink, Fingerprint, GitBranch, Grid3x3, LayoutGrid, Pencil, Plus, Trash2, Waves } from "lucide-react";
+import { Atom, Binary, BookOpen, CircuitBoard, Cpu, ExternalLink, Fingerprint, GitBranch, Grid3x3, LayoutGrid, Pencil, Plus, Trash2, Waves } from "lucide-react";
 import { api, ArchCase, ArchDesign, ArchMemory, ArchPresets, HwCompare, HwDesign, HwPaper, HwRun, Project } from "./api";
 import ArchLevel, { ChipChoice, si } from "./ArchLevel";
 import CircuitLevel from "./CircuitLevel";
@@ -61,7 +61,6 @@ export default function HardwareProject({ project, back, reload }: { project: Pr
 
   return (
     <div className="page"><div className={`page-inner wide hwp ${tab === "canvas" ? "hwp-full" : ""}`}>
-      <button className="pj-back" onClick={back}><ArrowLeft /> All projects</button>
       {editing ? (
         <form className="pj-edit" onSubmit={(e) => { e.preventDefault(); save(); }}>
           <input className="field pj-edit-name" autoFocus value={name} maxLength={80} onChange={(e) => setName(e.target.value)} aria-label="Project name" />
@@ -84,12 +83,12 @@ export default function HardwareProject({ project, back, reload }: { project: Pr
 
       <Tabs value={tab} onChange={setTab} tabs={[
         { id: "canvas", label: "Canvas" },
-        { id: "levels", label: "Chip levels" },
-        { id: "studies", label: "Studies" },
         { id: "overview", label: "Overview" },
         { id: "designs", label: "Designs", badge: hw?.designs.length || null },
         { id: "simulate", label: "Simulate", badge: hw?.runs.length || null },
         { id: "compare", label: "Compare" },
+        { id: "studies", label: "Studies" },
+        { id: "levels", label: "Chip levels" },
         { id: "papers", label: "Papers", badge: hw?.papers.length || null },
       ]} />
       {err && <p className="error" role="alert">{err}</p>}

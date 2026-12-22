@@ -1,8 +1,21 @@
 import { useEffect, useState } from "react";
-import { Bot, Code2, Info, Lock, Network, Palette, PlugZap, Server, Trash2 } from "lucide-react";
+import { Trash2 } from "lucide-react";
 import { AiAccess, AiLevel, api, Device, RpcWorker, Settings, Status } from "./api";
 import { GpuSafetySettings } from "./GpuSafety";
 import { Accent, ACCENTS, Theme } from "./settings";
+import { Tabs } from "./ui";
+
+type Tab = "general" | "gpu" | "assistants" | "devices";
+const TABS: { id: Tab; label: string }[] = [
+  { id: "general", label: "General" },
+  { id: "gpu", label: "GPU and energy" },
+  { id: "assistants", label: "AI assistants" },
+  { id: "devices", label: "Other devices" },
+];
+const tabFromUrl = (): Tab => {
+  const t = new URLSearchParams(window.location.hash.split("?")[1] ?? "").get("tab");
+  return TABS.some((x) => x.id === t) ? (t as Tab) : "general";
+};
 
 const THEMES: { id: Theme; label: string }[] = [
   { id: "system", label: "Auto" },
@@ -13,16 +26,30 @@ const THEMES: { id: Theme; label: string }[] = [
 export default function SettingsPage({ status, theme, setTheme, accent, setAccent }: {
   status: Status | null; theme: Theme; setTheme: (t: Theme) => void; accent: Accent; setAccent: (a: Accent) => void;
 }) {
+  const [tab, setTabState] = useState<Tab>(tabFromUrl);
+  // Links such as #/settings?tab=devices also work while Settings is open.
+  useEffect(() => {
+    const onHash = () => setTabState(tabFromUrl());
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
+  const setTab = (t: Tab) => {
+    setTabState(t);
+    window.history.replaceState(null, "", t === "general" ? "#/settings" : `#/settings?tab=${t}`);
+  };
   return (
     <div className="page">
       <div className="page-inner">
         <h1 className="page-title">Settings</h1>
-        <p className="page-sub">Make Blocky yours.</p>
+        <Tabs value={tab} onChange={setTab} tabs={TABS} />
 
+        {tab === "gpu" && <><GpuSafetySettings /><EnergySettings /></>}
+        {tab === "assistants" && <><AgentSettings /><AiAssistantSettings /></>}
+        {tab === "devices" && <RemoteSettings />}
+        {tab === "general" && <>
         <div className="group-label">Appearance</div>
         <div className="group">
           <div className="row">
-            <span className="row-icon" style={{ background: "linear-gradient(180deg,#4ad9f0,#16b4d4)" }}><Palette /></span>
             <div className="row-main">Theme</div>
             <div className="segmented">
               {THEMES.map((t) => (
@@ -31,7 +58,6 @@ export default function SettingsPage({ status, theme, setTheme, accent, setAccen
             </div>
           </div>
           <div className="row">
-            <span className="row-icon" style={{ background: "var(--accent-grad)" }}><Palette /></span>
             <div className="row-main">Accent color</div>
             <div className="swatches">
               {ACCENTS.map((a) => (
@@ -48,24 +74,15 @@ export default function SettingsPage({ status, theme, setTheme, accent, setAccen
           </div>
         </div>
 
-        <GpuSafetySettings />
-        <AgentSettings />
-        <AiAssistantSettings />
-        <EnergySettings />
-        <RemoteSettings />
-
         <div className="group-label">About</div>
         <div className="group">
           <div className="row">
-            <span className="row-icon" style={{ background: "linear-gradient(180deg,#a1a1a6,#6e6e73)" }}><Info /></span>
             <div className="row-main">Version</div><span className="value">blockyOS 0.2</span>
           </div>
           <div className="row">
-            <span className="row-icon" style={{ background: "linear-gradient(180deg,#5ee08a,#28b350)" }}><Lock /></span>
             <div className="row-main">Privacy</div><span className="value">Local only</span>
           </div>
           <div className="row">
-            <span className="row-icon" style={{ background: "linear-gradient(180deg,#ffb340,#ff8a00)" }}><Info /></span>
             <div className="row-main">Model</div><span className="value">{status?.model ?? "–"}</span>
           </div>
         </div>
@@ -73,18 +90,17 @@ export default function SettingsPage({ status, theme, setTheme, accent, setAccen
         <div className="group-label">Developer</div>
         <div className="group">
           <div className="row">
-            <span className="row-icon" style={{ background: "linear-gradient(180deg,#3a3a3f,#1d1d1f)" }}><Code2 /></span>
             <div className="row-main">
               <div>Device configuration</div>
               <div className="row-sub">Edit <code>/etc/blocky/blocky.env</code>, then restart the services.</div>
             </div>
           </div>
           <div className="row">
-            <span className="row-icon" style={{ background: "linear-gradient(180deg,#3a3a3f,#1d1d1f)" }}><Code2 /></span>
             <div className="row-main">API reference</div>
             <a href="/docs" target="_blank" rel="noreferrer">Open</a>
           </div>
         </div>
+        </>}
       </div>
     </div>
   );
@@ -120,7 +136,6 @@ function EnergySettings() {
       <div className="group-label">Energy & cost</div>
       <div className="group">
         <div className="row">
-          <span className="row-icon" style={{ background: "linear-gradient(180deg,#ffd166,#ff9f1c)" }}><PlugZap /></span>
           <div className="row-main">
             <div>Wall-power meter <span className="row-sub">(optional)</span></div>
             <div className="row-sub">A smart plug on this device's power cable measures what the whole device draws. Shelly (e.g. <code>http://&lt;plug-ip&gt;/rpc/Switch.GetStatus?id=0</code>), Tasmota (<code>http://&lt;plug-ip&gt;/cm?cmnd=Status%208</code>) or any address that returns JSON with the watts. Without one, runs use the GPU and CPU power sensors when the hardware has them.</div>
@@ -131,7 +146,6 @@ function EnergySettings() {
           </div>
         </div>
         <div className="row">
-          <span className="row-icon" style={{ background: "linear-gradient(180deg,#5ee08a,#28b350)" }}><PlugZap /></span>
           <div className="row-main">
             <div>Prices</div>
             <div className="row-sub">Used to report electricity cost per 1M tokens and speed per device price. Any currency.</div>
@@ -165,7 +179,6 @@ function RpcWorkerRow() {
   if (!w) return null;
   return (
     <div className="row">
-      <span className="row-icon" style={{ background: "linear-gradient(180deg,#bf5af2,#8944ab)" }}><Network /></span>
       <div className="row-main">
         <div>Multi-machine: lend this GPU to another Blocky (llama.cpp RPC worker)</div>
         <div className="row-sub">Another machine can then hold part of a model here (its experiments list this device under “RPC workers”). llama.cpp's RPC server has <b>no authentication or encryption</b>: by default it listens on localhost only, for an SSH tunnel (<code>ssh -L {w.port}:localhost:{w.port} user@this-device</code>). Listening on the network lets anyone who can reach port {w.port} use this GPU; only do that on a network you trust.</div>
@@ -205,7 +218,6 @@ function RemoteSettings() {
       <div className="group-label">Remote access & devices</div>
       <div className="group">
         <div className="row">
-          <span className="row-icon" style={{ background: "linear-gradient(180deg,#5ac8fa,#007aff)" }}><Network /></span>
           <div className="row-main">
             <div>Let other devices control this Blocky</div>
             <div className="row-sub">Off: only this device can use it. On: other devices need the token below. Anyone with the token can run experiments and build engines here, so only turn it on for a network you trust; otherwise use an SSH tunnel (<code>ssh -L 8001:localhost:8000 user@this-device</code>).</div>
@@ -219,7 +231,6 @@ function RemoteSettings() {
         </div>
         <RpcWorkerRow />
         <div className="row">
-          <span className="row-icon" style={{ background: "linear-gradient(180deg,#a1a1a6,#6e6e73)" }}><Server /></span>
           <div className="row-main">
             <div>Other Blocky devices</div>
             <div className="row-sub">Add a device to profile runs on it from here (Experiments → Run on another device). Results come back into the same experiment, labeled with the device's hardware.</div>
@@ -272,7 +283,6 @@ function AiAssistantSettings() {
       <div className="group-label">AI assistants (ChatGPT, Claude)</div>
       <div className="group">
         <div className="row">
-          <span className="row-icon" style={{ background: "linear-gradient(180deg,#b38cff,#7a4dff)" }}><Bot /></span>
           <div className="row-main">
             <div>Assistants on this device</div>
             <div className="row-sub">Claude Code, Claude Desktop and other MCP clients running here can see and use all of Blocky. Claude Code: <code style={{ userSelect: "all" }}>claude mcp add --transport http blocky {a.local_mcp_url}</code></div>
@@ -285,7 +295,6 @@ function AiAssistantSettings() {
           </div>
         </div>
         <div className="row">
-          <span className="row-icon" style={{ background: "linear-gradient(180deg,#5ac8fa,#007aff)" }}><Network /></span>
           <div className="row-main">
             <div>ChatGPT, Claude on the web and phone</div>
             <div className="row-sub">Cloud assistants can't reach this device directly. Publish it through an HTTPS tunnel (for example <code>cloudflared tunnel --url http://localhost:8000</code> or <code>tailscale funnel 8000</code>), enter that address, and turn this on. Through the tunnel only the assistant connection and its sign-in are reachable; every assistant must be approved here with the pairing code.</div>
@@ -315,7 +324,6 @@ function AiAssistantSettings() {
         </div>
         {a.connections.length > 0 && (
           <div className="row">
-            <span className="row-icon" style={{ background: "linear-gradient(180deg,#a1a1a6,#6e6e73)" }}><Lock /></span>
             <div className="row-main">
               <div>Connected assistants</div>
               {a.connections.map((c) => (
@@ -347,7 +355,6 @@ function AgentSettings() {
       <div className="group-label">AI agent</div>
       <div className="group">
         <div className="row">
-          <span className="row-icon" style={{ background: "linear-gradient(180deg,#d4a27f,#b5651d)" }}><Bot /></span>
           <div className="row-main">
             <div>Claude for the research agent <span className="row-sub">(optional)</span></div>
             <div className="row-sub">The Agent page runs on this device's own model by default. With an Anthropic API key it can use Claude instead, which is far better at long research tasks; then messages and tool results are sent to Anthropic. The key is stored only on this device and never shown again.</div>

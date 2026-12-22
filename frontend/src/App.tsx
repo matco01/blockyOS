@@ -1,10 +1,13 @@
-import { useCallback, useEffect, useState } from "react";
-import { Activity, BookOpen, Bot, Boxes, Code, Compass, Cpu, FolderKanban, Gauge, Brain, ClipboardCheck, FlaskConical, LayoutDashboard, Microscope, PanelLeft, Swords, Plus, Search, Settings as SettingsIcon, SlidersHorizontal, Trash2, Wrench } from "lucide-react";
-import { api, Conversation, MessageStats, Sampling, SearchHit, Status } from "./api";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { BookOpen, Boxes, Code2, Compass, Cpu, FolderKanban, FolderPlus, FlaskConical, MessageSquare, MessageSquarePlus, MonitorCog, Moon, PanelLeft, Plus, Search, Server, Settings as SettingsIcon, SlidersHorizontal, Sun, Trash2 } from "lucide-react";
+import type { LucideIcon } from "lucide-react";
+import { api, Conversation, MessageStats, Project, Sampling, SearchHit, Status } from "./api";
 import AgentPage from "./AgentPage";
 import ArenaPage from "./ArenaPage";
 import BenchPage from "./BenchPage";
+import BlockMark from "./BlockMark";
 import Chat from "./Chat";
+import CommandMenu, { Command } from "./CommandMenu";
 import Dashboard from "./Dashboard";
 import Inspector from "./Inspector";
 import TestsPage from "./TestsPage";
@@ -22,35 +25,25 @@ import SystemPage from "./SystemPage";
 import SettingsPage from "./SettingsPage";
 import { GpuPauseBanner } from "./GpuSafety";
 import Logo from "./Logo";
-import { Accent, BLOCK_COLORS, Theme, useSetting } from "./settings";
+import { Page, pageInfo, parseRoute, routeHash, SectionId, sectionOf, SECTIONS } from "./nav";
+import { Accent, Theme, useSetting } from "./settings";
 
-export type Page = "chat" | "agent" | "home" | "experiments" | "projects" | "code" | "notebooks" | "internals" | "hardware" | "guide" | "models" | "arena" | "tests" | "bench" | "memory" | "system" | "settings";
+export type { Page } from "./nav";
 
-const PAGES = [
-  { id: "projects", label: "Projects", icon: FolderKanban },
-  { id: "agent", label: "Agent", icon: Bot },
-  { id: "experiments", label: "Experiments", icon: FlaskConical },
-  { id: "code", label: "Your code", icon: Code },
-  { id: "home", label: "Overview", icon: LayoutDashboard },
-  { id: "internals", label: "Internals", icon: Microscope },
-  { id: "hardware", label: "Chip Studio", icon: Cpu },
-  { id: "notebooks", label: "Notebooks", icon: BookOpen },
-  { id: "models", label: "Models", icon: Boxes },
-  { id: "arena", label: "Arena", icon: Swords },
-  { id: "tests", label: "Quality tests", icon: ClipboardCheck },
-  { id: "bench", label: "Speed tests", icon: Gauge },
-  { id: "memory", label: "Memory", icon: Brain },
-  { id: "system", label: "System", icon: Activity },
-  { id: "settings", label: "Settings", icon: SettingsIcon },
-  { id: "guide", label: "Guide", icon: Compass },
-] as const;
+const ICONS: Record<SectionId, LucideIcon> = {
+  projects: FolderKanban, chat: MessageSquare, models: Boxes, evaluate: FlaskConical, develop: Code2, chips: Cpu,
+  device: Server, settings: SettingsIcon, guide: Compass,
+};
+const MAC = /mac|iphone|ipad/i.test(navigator.platform);
 
-/** Sidebar: projects and chat first, then the device and help. Every tool stays reachable under "All tools". */
-const NAV_GROUPS: { label: string; ids: readonly Page[] }[] = [
-  { label: "Device", ids: ["home", "system", "settings"] },
-  { label: "Help", ids: ["guide"] },
-];
-const ALL_TOOLS: readonly Page[] = ["experiments", "models", "tests", "bench", "arena", "code", "internals", "hardware", "notebooks", "agent", "memory"];
+/** What the device is doing right now, for the top bar. */
+function statusText(s: Status | null): string {
+  if (!s) return "Not connected";
+  if (s.gpu_waiting) return `Cooling GPU · ${s.gpu_waiting.temp_c} → ${s.gpu_waiting.target_c} °C`;
+  const busy: Record<string, string> = { benchmark: "Benchmarking…", switching: "Switching model…", arena: "Arena match…", eval: "Running tests…", experiment: "Profiling…", weights: "Building weights…" };
+  if (s.busy) return busy[s.busy] ?? "Lab busy…";
+  return s.model_ready ? s.model ?? "Model ready" : "Starting model…";
+}
 
 /** Renders a search snippet, highlighting the [matched] words. */
 function Snippet({ text }: { text: string }) {
@@ -63,25 +56,18 @@ function Snippet({ text }: { text: string }) {
   );
 }
 
-/** URL hash <-> view: #/projects/3, #/chat/5, #/system, #/settings. Enables back button & bookmarks. */
-function parseHash(): { page: Page; id: number | null; project: number | null } {
-  const [, rawP, id] = window.location.hash.split("?")[0].split("/");
-  const p = rawP ?? "";
-  if (!p) return { page: "projects", id: null, project: null };
-  if (p === "projects") return { page: "projects", id: null, project: id ? Number(id) || null : null };
-  if (PAGES.some((x) => x.id === p)) return { page: p as Page, id: null, project: null };
-  return { page: "chat", id: p === "chat" && id ? Number(id) || null : null, project: null };
-}
-
 export default function App() {
-  const initial = parseHash();
+  const initial = parseRoute(window.location.hash);
   const [page, setPage] = useState<Page>(initial.page);
   const [conversations, setConversations] = useState<Conversation[]>([]);
-  const [activeId, setActiveId] = useState<number | null>(initial.id);
+  const [activeId, setActiveId] = useState<number | null>(initial.chat);
   const [projectId, setProjectId] = useState<number | null>(initial.project);
   const [status, setStatus] = useState<Status | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [chatKey, setChatKey] = useState(0); // bumps only when the user switches chats
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [newProject, setNewProject] = useState(0); // bumps to open the "new project" form
+  const [menuOpen, setMenuOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<SearchHit[] | null>(null);
   const [theme, setTheme] = useSetting<Theme>("theme", "system");
@@ -109,6 +95,18 @@ export default function App() {
 
   useEffect(() => { refresh(); }, [refresh]);
 
+  const refreshProjects = useCallback(() => { api.projects().then((d) => setProjects(d.projects)).catch(() => {}); }, []);
+  useEffect(() => { refreshProjects(); }, [refreshProjects, page, projectId]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") { e.preventDefault(); setMenuOpen((o) => !o); }
+      else if (e.key === "Escape") setSidebarOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
   // Poll status: fast while the Lab is busy or the model is loading, slow otherwise.
   const fastPoll = !!status?.busy || !status?.model_ready;
   useEffect(() => {
@@ -128,10 +126,9 @@ export default function App() {
 
   // Keep the URL in sync, and follow it when the user presses back/forward.
   useEffect(() => {
-    const want = page === "chat" ? (activeId != null ? `#/chat/${activeId}` : "#/chat")
-      : page === "projects" && projectId != null ? `#/projects/${projectId}` : `#/${page}`;
+    const want = routeHash({ page, chat: activeId, project: projectId });
     const current = window.location.hash.split("?")[0];
-    if (current !== want && !(want === "#/" && current === "")) {
+    if (current !== want) {
       // Pages with their own query (#/bench?compare=…, #/arena?match=…) manage it themselves.
       window.history.pushState(null, "", want);
     }
@@ -139,12 +136,12 @@ export default function App() {
 
   useEffect(() => {
     const onPop = () => {
-      const h = parseHash();
+      const h = parseRoute(window.location.hash);
       setPage(h.page);
       setProjectId(h.project);
       setActiveId((cur) => {
-        if (h.page === "chat" && h.id !== cur) setChatKey((k) => k + 1);
-        return h.id;
+        if (h.page === "chat" && h.chat !== cur) setChatKey((k) => k + 1);
+        return h.chat;
       });
     };
     window.addEventListener("popstate", onPop);
@@ -166,112 +163,90 @@ export default function App() {
     refresh();
   };
 
-  const title =
-    page === "chat"
-      ? conversations.find((c) => c.id === activeId)?.title ?? ""
-      : ""; // pages show their own big title; no need to repeat it in the top bar
+  const section = sectionOf(page);
+  const project = projects.find((p) => p.id === projectId);
+  const chatTitle = page === "chat" ? conversations.find((c) => c.id === activeId)?.title : undefined;
+  const crumb = page === "projects" && projectId != null ? project?.name ?? "Project" : undefined;
+  useEffect(() => { document.title = `${chatTitle ?? crumb ?? pageInfo(page).label} · Blocky`; }, [chatTitle, crumb, page]);
+
+  // A section opens on its first page.
+  const goSection = (id: SectionId) => { go(SECTIONS.find((s) => s.id === id)!.pages[0].id); };
+  const startProject = () => { setNewProject((n) => n + 1); go("projects"); };
+  const dark = theme === "dark" || (theme === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+
+  const commands = useMemo<Command[]>(() => (!menuOpen ? [] : [
+    ...SECTIONS.flatMap((s) => s.pages.map((p) => ({ id: `page:${p.id}`, group: "Go to", label: p.label, hint: p.what, also: `${p.also ?? ""} ${s.label}`, icon: p.id === "notebooks" ? BookOpen : ICONS[s.id],
+      run: () => go(p.id) }))),
+    { id: "do:chat", group: "Actions", label: "New chat", icon: MessageSquarePlus, run: () => open(null) },
+    { id: "do:project", group: "Actions", label: "New project", icon: FolderPlus, run: startProject },
+    { id: "do:theme", group: "Actions", label: dark ? "Use the light theme" : "Use the dark theme", also: "appearance dark light", icon: dark ? Sun : Moon, run: () => setTheme(dark ? "light" : "dark") },
+    { id: "do:mode", group: "Actions", label: mode === "simple" ? "Switch to Researcher detail" : "Switch to Guided detail", also: "mode workspace guided researcher pro simple", icon: MonitorCog, run: () => setMode(mode === "simple" ? "pro" : "simple") },
+    ...projects.map((p) => ({ id: `project:${p.id}`, group: "Projects", label: p.name, hint: p.goal, icon: FolderKanban, run: () => openProject(p.id) })),
+    ...conversations.map((c) => ({ id: `chat:${c.id}`, group: "Chats", label: c.title, icon: MessageSquare, run: () => open(c.id) })),
+  ]), [menuOpen, projects, conversations, mode, dark]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const sideItem = (id: SectionId) => {
+    const s = SECTIONS.find((x) => x.id === id)!;
+    const Icon = ICONS[id];
+    return (
+      <button key={id} className={`side-btn ${section.id === id ? "active" : ""}`} aria-current={section.id === id ? "page" : undefined} onClick={() => goSection(id)}>
+        <Icon aria-hidden /> {s.label}
+      </button>
+    );
+  };
 
   return (
     <ModeContext.Provider value={mode}>
-      <div className="backdrop" />
       <div className={`app mode-${mode}`}>
         <aside className={`sidebar ${sidebarOpen ? "open" : ""}`}>
-          <div className="brand">
-            <Logo size={24} />
-            <span className="brand-name">Blocky</span>
-          </div>
+          <div className="brand"><Logo size={20} /><span className="brand-name">Blocky</span></div>
+          <button className="side-search" onClick={() => { setSidebarOpen(false); setMenuOpen(true); }}>
+            <Search aria-hidden /><span>Go to…</span><kbd>{MAC ? "⌘K" : "Ctrl K"}</kbd>
+          </button>
 
-          <div className="side-nav side-primary">
-            <button className={`side-btn ${page === "projects" ? "active" : ""}`} onClick={() => go("projects")}>
-              <FolderKanban /> Projects
-            </button>
-            <button className={`side-btn ${page === "chat" && activeId == null ? "active" : ""}`} onClick={() => open(null)}>
-              <Plus /> New chat
-            </button>
-          </div>
+          <nav className="side-nav" aria-label="Sections">{SECTIONS.filter((s) => s.place === "main").map((s) => sideItem(s.id))}</nav>
 
-          {NAV_GROUPS.map((g) => (
-            <div className="side-nav" key={g.label}>
-              <div className="section-label">{g.label}</div>
-              {g.ids.map((id) => {
-                const p = PAGES.find((x) => x.id === id)!;
-                return (
-                  <button key={id} className={`side-btn ${page === id ? "active" : ""}`} onClick={() => go(id)}>
-                    <p.icon /> {p.label}
+          {section.id === "chat" ? (
+            <div className="side-list">
+              <div className="side-label">Chats<button className="icon-btn" title="New chat" aria-label="New chat" onClick={() => open(null)}><Plus /></button></div>
+              {conversations.length > 0 && <div className="search">
+                <Search aria-hidden />
+                <input type="search" aria-label="Search inside chats" placeholder="Search inside chats" value={query} onChange={(e) => setQuery(e.target.value)} />
+              </div>}
+              <div className="history">
+                {hits !== null ? (hits.length === 0 ? <div className="empty-hint">No matches</div> : hits.map((h) => (
+                  <button key={h.conversation_id} className="history-item hit" onClick={() => { setQuery(""); open(h.conversation_id); }}>
+                    <span className="title">{h.title}</span><span className="snippet"><Snippet text={h.snippet} /></span>
                   </button>
-                );
-              })}
-            </div>
-          ))}
-
-          <details className="side-nav all-tools" open={ALL_TOOLS.includes(page) || undefined}>
-            <summary className="section-label"><Wrench /> All tools <span className="all-tools-count">{ALL_TOOLS.length}</span></summary>
-            {ALL_TOOLS.map((id) => {
-              const p = PAGES.find((x) => x.id === id)!;
-              return (
-                <button key={id} className={`side-btn ${page === id ? "active" : ""}`} onClick={() => go(id)}>
-                  <p.icon /> {p.label}
-                </button>
-              );
-            })}
-          </details>
-
-          <details className="conversation-drawer" open={page === "chat" || undefined}><summary>Conversations</summary>
-          <div className="section-label">{hits !== null ? "Search results" : "Chats"}</div>
-          <div className="search">
-            <Search />
-            <input
-              type="search"
-              placeholder="Search chats"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-            />
-          </div>
-          <nav className="history">
-            {hits !== null ? (
-              hits.length === 0 ? (
-                <div className="empty-hint">No matches</div>
-              ) : (
-                hits.map((h) => (
-                  <div key={h.conversation_id} className="history-item hit" onClick={() => { setQuery(""); open(h.conversation_id); }}>
-                    <span className="title">{h.title}</span>
-                    <span className="snippet"><Snippet text={h.snippet} /></span>
+                ))) : conversations.length === 0 ? <div className="empty-hint">Your chats will appear here.</div> : conversations.map((c) => (
+                  <div key={c.id} className={`history-item ${c.id === activeId && page === "chat" ? "active" : ""}`}>
+                    <button className="title" title={c.title} onClick={() => open(c.id)}>{c.title}</button>
+                    <button className="delete" title="Delete chat" aria-label={`Delete ${c.title}`} onClick={() => { if (confirm("Delete this conversation?")) remove(c.id); }}><Trash2 /></button>
                   </div>
-                ))
-              )
-            ) : conversations.length === 0 ? (
-              <div className="empty-hint">Your chats will appear here</div>
-            ) : (
-              conversations.map((c) => (
-                <div
-                  key={c.id}
-                  className={`history-item ${c.id === activeId && page === "chat" ? "active" : ""}`}
-                  onClick={() => open(c.id)}
-                >
-                  <span className="dot-block" style={{ "--c": BLOCK_COLORS[c.id % BLOCK_COLORS.length] } as React.CSSProperties} />
-                  <span className="title">{c.title}</span>
-                  <button
-                    className="delete"
-                    title="Delete chat"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      if (confirm("Delete this conversation?")) remove(c.id);
-                    }}
-                  >
-                    <Trash2 />
-                  </button>
-                </div>
-              ))
-            )}
-          </nav>
-          </details>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <div className="side-list">
+              <div className="side-label">Recent projects<button className="icon-btn" title="New project" aria-label="New project" onClick={startProject}><Plus /></button></div>
+              <div className="history">
+                {projects.length === 0 && <div className="empty-hint">Your projects will appear here.</div>}
+                {projects.slice(0, 6).map((p) => (
+                  <div key={p.id} className={`history-item ${page === "projects" && p.id === projectId ? "active" : ""}`}>
+                    <button className="title" title={p.name} onClick={() => openProject(p.id)}><BlockMark id={p.id} size={18} />{p.name}</button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           <div className="side-foot">
-            <div className="mode-switch" title="Guided: steps and common settings. Researcher: execution details and advanced settings expanded.">
-              <span className="mode-label">Workspace</span>
-              <div className="segmented">
-                <button className={mode === "simple" ? "on" : ""} onClick={() => setMode("simple")}>Guided</button>
-                <button className={mode === "pro" ? "on" : ""} onClick={() => setMode("pro")}>Researcher</button>
+            <nav className="side-nav" aria-label="Device and help">{SECTIONS.filter((s) => s.place === "foot").map((s) => sideItem(s.id))}</nav>
+            <div className="mode-switch" title="Guided shows the steps and common settings. Researcher shows every setting, raw data and exports.">
+              <span className="mode-label" id="mode-label">Detail</span>
+              <div className="segmented" role="group" aria-labelledby="mode-label">
+                <button className={mode === "simple" ? "on" : ""} aria-pressed={mode === "simple"} onClick={() => setMode("simple")}>Guided</button>
+                <button className={mode === "pro" ? "on" : ""} aria-pressed={mode === "pro"} onClick={() => setMode("pro")}>Researcher</button>
               </div>
             </div>
           </div>
@@ -280,24 +255,26 @@ export default function App() {
 
         <main className="main">
           <header className="topbar">
-            <button className="icon-btn menu" onClick={() => setSidebarOpen(true)} aria-label="Open sidebar">
-              <PanelLeft />
-            </button>
-            <span className="title">{title}</span>
-            <button className={`status-pill ${status?.model_ready && !status.busy ? "ready" : ""}`} onClick={() => go("home")}
-              title={status?.context_size ? `${status.context_size.toLocaleString()} token context · click to manage models` : "Manage models"}>
-              <span className="dot" />
-              {status?.gpu_waiting ? `Cooling GPU · ${status.gpu_waiting.temp_c} → ${status.gpu_waiting.target_c} °C`
-                : status?.busy === "benchmark" ? "Benchmarking…" : status?.busy === "switching" ? "Switching model…"
-                : status?.busy === "arena" ? "Arena match…"
-                : status?.busy === "eval" ? "Running tests…"
-                : status?.busy === "experiment" ? "Profiling…"
-                : status?.busy === "weights" ? "Building weights…"
-                : status?.busy ? "Lab busy…"
-                : status?.model_ready ? status.model : "Starting model…"}
+            <button className="icon-btn menu" onClick={() => setSidebarOpen(true)} aria-label="Open navigation"><PanelLeft /></button>
+            {crumb != null ? (
+              <nav className="crumbs" aria-label="Breadcrumb">
+                <button onClick={() => go("projects")}>Projects</button><span aria-hidden>/</span><b aria-current="page">{crumb}</b>
+              </nav>
+            ) : section.pages.length > 1 ? (
+              <>
+                {section.pages[0].label !== section.label && <b className="top-section">{section.label}</b>}
+                <nav className="subnav" aria-label={`${section.label} pages`}>
+                  {section.pages.map((p) => <button key={p.id} className={page === p.id ? "on" : ""} aria-current={page === p.id ? "page" : undefined}
+                    onClick={() => go(p.id)}>{p.label}</button>)}
+                </nav>
+              </>
+            ) : <b className="top-section">{section.label}</b>}
+            <button className={`status-pill ${status?.model_ready && !status.busy && !status.gpu_waiting ? "ready" : ""}`} onClick={() => go("models")}
+              title={status?.context_size ? `Loaded model · ${status.context_size.toLocaleString()} token context. Click to manage models.` : "Manage models"}>
+              <span className="dot" /><span className="status-text">{statusText(status)}</span>
             </button>
             {page === "chat" && (
-              <button className={`icon-btn ${inspectorOpen ? "on" : ""}`} title="Inspector: sampling & timings" onClick={() => setInspectorOpen(!inspectorOpen)}>
+              <button className={`icon-btn ${inspectorOpen ? "on" : ""}`} aria-pressed={inspectorOpen} aria-label="Chat settings and timings" title="Chat settings and timings" onClick={() => setInspectorOpen(!inspectorOpen)}>
                 <SlidersHorizontal />
               </button>
             )}
@@ -333,7 +310,7 @@ export default function App() {
           {page === "agent" && <AgentPage />}
           {page === "internals" && <InternalsPage />}
           {page === "hardware" && <ChipStudio />}
-          {page === "projects" && <ProjectsPage projectId={projectId} status={status} open={openProject} />}
+          {page === "projects" && <ProjectsPage projectId={projectId} status={status} open={openProject} startNew={newProject} onChanged={refreshProjects} />}
           {page === "code" && <ResearchPage />}
           {page === "guide" && <GuidePage />}
           {page === "models" && <ModelsPage status={status} />}
@@ -345,6 +322,7 @@ export default function App() {
           {page === "settings" && <SettingsPage status={status} theme={theme} setTheme={setTheme} accent={accent} setAccent={setAccent} />}
         </main>
       </div>
+      {menuOpen && <CommandMenu commands={commands} onClose={() => setMenuOpen(false)} />}
     </ModeContext.Provider>
   );
 }

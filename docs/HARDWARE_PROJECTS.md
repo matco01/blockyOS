@@ -258,7 +258,7 @@ hardware project has these tabs:
 | Papers | References with notes and the question each one answers; a design or run can cite them |
 
 Existing Chip Studio runs (circuit, logic, hardware lab) can be put into a hardware project, the same way experiments
-are put into a model project. Chip Studio stays available under All tools for quick, unsaved exploration.
+are put into a model project. Chip Studio stays available in the sidebar for quick, unsaved exploration.
 
 ### Data
 

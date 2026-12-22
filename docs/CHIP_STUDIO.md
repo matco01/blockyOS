@@ -9,7 +9,7 @@ Chip Studio shows how AI hardware computes, at three levels you can switch betwe
 | **Architecture** | Bytes, energy and time per generated token for a model on a chip | analytic, exact counts (`backend/app/archlab.py`, [HARDWARE_PROJECTS.md](HARDWARE_PROJECTS.md) stage 1b) |
 | **Chip** | A real model on a simulated chip | the hardware lab ([HARDWARE_LAB.md](HARDWARE_LAB.md)) |
 
-In the app: All tools → **Chip Studio**. In the **Guided** workspace a lesson rail walks through the levels (seven
+In the app: **Chip Studio** in the sidebar. With **Guided** detail a lesson rail walks through the levels (seven
 lessons: physics, device noise, drift, wire resistance, gates, scaling, a model on a chip). In the **Researcher**
 workspace every setting is open, and the circuit level adds raw per-chip data, the SPICE netlist and sweeps, the logic
 level adds Verilog and the truth table. Everything exports (CSV, `.cir`, `.v`).

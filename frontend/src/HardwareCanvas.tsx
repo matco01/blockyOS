@@ -514,7 +514,7 @@ function ModelRun({ pid, graph, ready }: { pid: number; graph: CanvasGraph; read
       <h3><Box className="hc-ico" /> Run a real model on this chip</h3>
       <p className="row-sub">The hardware lab runs a model through this chip's arithmetic (the arrays' devices, converters and measured column error,
         or the compute block's number formats) and compares its answers with the exact model.</p>
-      {ckpts.length === 0 ? <p className="row-sub">No model folders yet: download one under All tools, Fine-tuning (for example HuggingFaceTB/SmolLM2-135M).</p> : (
+      {ckpts.length === 0 ? <p className="row-sub">No model folders yet: download one under Develop → Train & inspect → Checkpoints (for example HuggingFaceTB/SmolLM2-135M).</p> : (
         <>
           <label>Model<select className="field select" value={ckpt} onChange={(e) => setCkpt(e.target.value)}>
             {ckpts.map((c) => <option key={c.id} value={c.id}>{c.repo}</option>)}</select></label>
